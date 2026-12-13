@@ -5,12 +5,12 @@ go 1.26.0
 require (
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
 	github.com/pb33f/libopenapi v0.41.6
-	golang.org/x/net v0.61.0
+	golang.org/x/net v0.65.0
 )
 
 require (
