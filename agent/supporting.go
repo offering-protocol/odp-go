@@ -17,7 +17,11 @@ import (
 	"github.com/offering-protocol/odp-go/internal/jsonvalue"
 )
 
-func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourceClass, accept string, mediaTypes []string, maximumBytes int64, maximumDepth int, fallback time.Duration) (map[string]any, error) {
+func (client *ServiceClient) supportingIdentity(target string, resource CacheResource, accept string, fallback time.Duration) CacheRequest {
+	return cacheIdentity(client.supportingScope, resource, client.allowLocalNetwork, http.MethodGet, target, accept, nil, fallback)
+}
+
+func (client *ServiceClient) supportingJSON(ctx context.Context, target string, resource CacheResource, accept string, mediaTypes []string, maximumBytes int64, maximumDepth int, fallback time.Duration) (map[string]any, error) {
 	current, err := url.Parse(target)
 	if err != nil || current.Scheme != "https" || current.Host == "" {
 		return nil, errors.New("ODP supporting document URL must use HTTPS")
@@ -26,8 +30,8 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 	if err != nil {
 		return nil, err
 	}
-	key := cacheKey("anonymous:"+resourceClass+":"+accept, http.MethodGet, target, "", nil)
-	record, cached, err := cachedRecord(ctx, client.supportingCache, key)
+	identity := client.supportingIdentity(target, resource, accept, fallback)
+	record, cached, err := client.supportingCache.get(ctx, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +39,7 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 	if cached && record.FinalURL != "" {
 		storedOrigin, storedErr := odp.DeriveServiceOrigin(record.FinalURL)
 		if storedErr != nil || storedOrigin != origin {
-			_ = client.supportingCache.Delete(ctx, key)
+			_ = client.supportingCache.delete(ctx, identity)
 			cached = false
 			record = CacheRecord{}
 		}
@@ -43,7 +47,7 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 	if cached && time.Now().Before(record.ExpiresAt) {
 		document, decodeErr := decodeSupportingJSON(record.Body)
 		if decodeErr != nil {
-			_ = client.supportingCache.Delete(ctx, key)
+			_ = client.supportingCache.delete(ctx, identity)
 		}
 		return document, decodeErr
 	}
@@ -86,24 +90,24 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 		if response.StatusCode == http.StatusNotModified && cached {
 			_ = response.Body.Close()
 			if echoed := response.Header.Get("ETag"); echoed != "" && echoed != record.ETag {
-				_ = client.supportingCache.Delete(ctx, key)
+				_ = client.supportingCache.delete(ctx, identity)
 				return nil, errors.New("ODP supporting document 304 confirmed a validator the cache does not hold")
 			}
 			if !supportedVary(response.Header.Values("Vary")) {
-				if err := client.supportingCache.Delete(ctx, key); err != nil {
+				if err := client.supportingCache.delete(ctx, identity); err != nil {
 					return nil, err
 				}
 				return decodeSupportingJSON(record.Body)
 			}
-			if _, noStore := cacheDirectives(response.Header.Get("Cache-Control"))["no-store"]; noStore {
-				if err := client.supportingCache.Delete(ctx, key); err != nil {
+			if storageForbidden(response.Header, identity.Scope) {
+				if err := client.supportingCache.delete(ctx, identity); err != nil {
 					return nil, err
 				}
 				return decodeSupportingJSON(record.Body)
 			}
 			now := time.Now()
-			if hasFreshnessDirective(response.Header) {
-				record.ExpiresAt = expiry(response.Header, fallback, now)
+			if hasFreshnessDirective(response.Header, identity.Scope) {
+				record.ExpiresAt = expiry(response.Header, identity.Scope, fallback, now)
 			} else {
 				lifetime := time.Duration(0)
 				if !record.StoredAt.IsZero() {
@@ -122,7 +126,7 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 			}
 			record.FinalURL = current.String()
 			record.StoredAt = now
-			if err := client.supportingCache.Set(ctx, key, record); err != nil {
+			if err := client.supportingCache.set(ctx, identity, record); err != nil {
 				return nil, err
 			}
 			return decodeSupportingJSON(record.Body)
@@ -151,13 +155,13 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target, resourc
 		if err != nil {
 			return nil, err
 		}
-		if cacheable(http.MethodGet, response.Header, fallback) {
+		if cacheable(http.MethodGet, response.Header, identity.Scope, fallback) {
 			now := time.Now()
-			record = CacheRecord{Body: body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, fallback, now), FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: response.StatusCode, StoredAt: now}
-			if err := client.supportingCache.Set(ctx, key, record); err != nil {
+			record = CacheRecord{Body: body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, identity.Scope, fallback, now), FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: response.StatusCode, StoredAt: now}
+			if err := client.supportingCache.set(ctx, identity, record); err != nil {
 				return nil, err
 			}
-		} else if err := client.supportingCache.Delete(ctx, key); err != nil {
+		} else if err := client.supportingCache.delete(ctx, identity); err != nil {
 			return nil, err
 		}
 		return document, nil

@@ -244,14 +244,14 @@ func TestAttributeSchemaGraphLimits(t *testing.T) {
 		"insecure ref":      {path: "/insecure-ref.json", wantErr: "must use HTTPS"},
 	}
 	for name, test := range cases {
-		if _, _, err := client.resolveSchema(t.Context(), base+test.path); err == nil || !strings.Contains(err.Error(), test.wantErr) {
+		if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, base+test.path); err == nil || !strings.Contains(err.Error(), test.wantErr) {
 			t.Errorf("%s: error = %v, want %q", name, err, test.wantErr)
 		}
 	}
-	if _, _, err := client.resolveSchema(t.Context(), "http://schema.example/s.json"); err == nil {
+	if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "http://schema.example/s.json"); err == nil {
 		t.Error("insecure Attribute Schema URL accepted")
 	}
-	if _, _, err := client.resolveSchema(t.Context(), "://"); err == nil {
+	if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "://"); err == nil {
 		t.Error("unparseable Attribute Schema URL accepted")
 	}
 }
@@ -298,7 +298,7 @@ func TestAttributeSchemaDocumentIsRetrievedOncePerGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.resolveSchema(t.Context(), base+"/root.json"); err != nil {
+	if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, base+"/root.json"); err != nil {
 		t.Fatal(err)
 	}
 	// Two references to one document are one retrieval, so a schema graph cannot be used to

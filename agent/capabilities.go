@@ -216,7 +216,7 @@ func duplicateNames(duplicates map[string]bool) string {
 
 func (client *ServiceClient) loadFilterPages(ctx context.Context, reference string, budget int) ([]odp.FilterDefinition, error) {
 	values := []odp.FilterDefinition{}
-	err := client.loadCapabilityPages(ctx, reference, func(data []byte) (string, error) {
+	err := client.loadCapabilityPages(ctx, CacheFilterDefinitions, reference, func(data []byte) (string, error) {
 		filtered, err := odp.NormalizeAgentResponse(data, "filter-page")
 		if err != nil {
 			return "", err
@@ -237,7 +237,7 @@ func (client *ServiceClient) loadFilterPages(ctx context.Context, reference stri
 
 func (client *ServiceClient) loadSortPages(ctx context.Context, reference string, budget int) ([]odp.SortDefinition, error) {
 	values := []odp.SortDefinition{}
-	err := client.loadCapabilityPages(ctx, reference, func(data []byte) (string, error) {
+	err := client.loadCapabilityPages(ctx, CacheSortDefinitions, reference, func(data []byte) (string, error) {
 		filtered, err := odp.NormalizeAgentResponse(data, "sort-page")
 		if err != nil {
 			return "", err
@@ -256,7 +256,7 @@ func (client *ServiceClient) loadSortPages(ctx context.Context, reference string
 	return values, err
 }
 
-func (client *ServiceClient) loadCapabilityPages(ctx context.Context, reference string, parse func([]byte) (string, error)) error {
+func (client *ServiceClient) loadCapabilityPages(ctx context.Context, resource CacheResource, reference string, parse func([]byte) (string, error)) error {
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumResourceDepth {
 			return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
@@ -277,7 +277,7 @@ func (client *ServiceClient) loadCapabilityPages(ctx context.Context, reference 
 			return errors.New("ODP capability pagination loop detected")
 		}
 		visited[address] = true
-		result, err := request(ctx, client.client, http.MethodGet, address, nil, client.acceptLanguage, client.maxRedirects, maximumResourceBytes, client.requestCache, cacheKey(client.partition, http.MethodGet, address, client.acceptLanguage, nil), client.fallbacks.CapabilityDefinition, validate)
+		result, err := client.requestCatalog(ctx, resource, http.MethodGet, address, nil, maximumResourceBytes, client.fallbacks.CapabilityDefinition, validate)
 		if err != nil {
 			return err
 		}

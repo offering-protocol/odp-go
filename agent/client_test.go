@@ -421,7 +421,8 @@ func TestServiceClientPartitionsSharedCacheByAccessContext(t *testing.T) {
 	var requests atomic.Int64
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
-		return response(http.StatusOK, documentJSON("get-offering", "list-offerings"), nil, service.MediaType), nil
+		return response(http.StatusOK, documentJSON("get-offering", "list-offerings"),
+			http.Header{"Cache-Control": {"private, max-age=600"}}, service.MediaType), nil
 	})
 	cache := agent.NewMemoryCache()
 	for _, partition := range []string{"principal:alice", "principal:bob", "principal:alice"} {

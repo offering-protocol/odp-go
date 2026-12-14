@@ -32,7 +32,7 @@ func fetch(t *testing.T, handler func(*http.Request) (*http.Response, error), ca
 		Transport:     roundTripFunc(handler),
 	}
 	return request(t.Context(), client, http.MethodGet, "https://service.example/.well-known/odp", nil,
-		"en", 2, maximumDocumentBytes, cache, key, fallback, validate)
+		"en", 2, maximumDocumentBytes, cacheBackend{legacy: cache}, CacheRequest{Key: key}, fallback, validate)
 }
 
 func TestRedirectsAreBoundedAndOriginLocked(t *testing.T) {
@@ -114,7 +114,7 @@ func TestRedirectsRewriteTheMethodTheWayTheStatusRequires(t *testing.T) {
 			}),
 		}
 		_, err := request(t.Context(), client, http.MethodPost, "https://service.example/odp/offerings/search",
-			[]byte(`{"odp_version":"1.0","query":"x"}`), "", 2, maximumResourceBytes, nil, "", 0, nil)
+			[]byte(`{"odp_version":"1.0","query":"x"}`), "", 2, maximumResourceBytes, cacheBackend{}, CacheRequest{}, 0, nil)
 		if err != nil {
 			t.Fatalf("status %d: %v", test.status, err)
 		}

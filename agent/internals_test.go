@@ -331,7 +331,7 @@ func TestSupportingDocumentsRevalidateAndRecoverFromAForeignEntry(t *testing.T) 
 	}
 
 	// An entry whose stored representation came from elsewhere is not this document.
-	key := cacheKey("anonymous:test:application/json", http.MethodGet, target, "", nil)
+	key := client.supportingIdentity(target, "test", "application/json", time.Hour).Key
 	record, _, err := cache.Get(t.Context(), key)
 	if err != nil {
 		t.Fatal(err)
@@ -407,33 +407,33 @@ func TestCacheDirectivesAndFreshness(t *testing.T) {
 	}
 	now := time.Unix(1_700_000_000, 0)
 
-	if got := expiry(header(map[string]string{"Cache-Control": "no-store"}), time.Hour, now); !got.Equal(now) {
+	if got := expiry(header(map[string]string{"Cache-Control": "no-store"}), CacheScope{}, time.Hour, now); !got.Equal(now) {
 		t.Errorf("no-store expiry = %v", got)
 	}
-	if got := expiry(header(map[string]string{"Cache-Control": "no-cache"}), time.Hour, now); !got.Equal(now) {
+	if got := expiry(header(map[string]string{"Cache-Control": "no-cache"}), CacheScope{}, time.Hour, now); !got.Equal(now) {
 		t.Errorf("no-cache expiry = %v", got)
 	}
-	if got := expiry(header(map[string]string{"Cache-Control": "max-age=60", "Age": "20"}), time.Hour, now); !got.Equal(now.Add(40 * time.Second)) {
+	if got := expiry(header(map[string]string{"Cache-Control": "max-age=60", "Age": "20"}), CacheScope{}, time.Hour, now); !got.Equal(now.Add(40 * time.Second)) {
 		t.Errorf("aged max-age expiry = %v", got)
 	}
-	if got := expiry(header(map[string]string{"Cache-Control": "max-age=abc"}), time.Minute, now); !got.Equal(now.Add(time.Minute)) {
+	if got := expiry(header(map[string]string{"Cache-Control": "max-age=abc"}), CacheScope{}, time.Minute, now); !got.Equal(now.Add(time.Minute)) {
 		t.Errorf("unreadable max-age expiry = %v", got)
 	}
 	expires := now.Add(2 * time.Hour).UTC().Format(http.TimeFormat)
-	if got := expiry(header(map[string]string{"Expires": expires}), time.Minute, now); got.IsZero() {
+	if got := expiry(header(map[string]string{"Expires": expires}), CacheScope{}, time.Minute, now); got.IsZero() {
 		t.Errorf("Expires expiry = %v", got)
 	}
-	if got := expiry(http.Header{}, time.Minute, now); !got.Equal(now.Add(time.Minute)) {
+	if got := expiry(http.Header{}, CacheScope{}, time.Minute, now); !got.Equal(now.Add(time.Minute)) {
 		t.Errorf("fallback expiry = %v", got)
 	}
 
-	if hasFreshnessDirective(http.Header{}) {
+	if hasFreshnessDirective(http.Header{}, CacheScope{}) {
 		t.Error("bare header reported a freshness directive")
 	}
-	if !hasFreshnessDirective(header(map[string]string{"Expires": expires})) {
+	if !hasFreshnessDirective(header(map[string]string{"Expires": expires}), CacheScope{}) {
 		t.Error("Expires is a freshness directive")
 	}
-	if !explicitFreshness(header(map[string]string{"Cache-Control": "max-age=5"})) {
+	if !hasFreshnessDirective(header(map[string]string{"Cache-Control": "max-age=5"}), CacheScope{}) {
 		t.Error("max-age is explicit freshness")
 	}
 
@@ -463,23 +463,46 @@ func TestCacheabilityByMethodAndDirective(t *testing.T) {
 		{fallback: time.Hour, header: http.Header{}, method: http.MethodDelete, want: false},
 	}
 	for index, test := range cases {
-		if got := cacheable(test.method, test.header, test.fallback); got != test.want {
+		if got := cacheable(test.method, test.header, CacheScope{}, test.fallback); got != test.want {
 			t.Errorf("case %d: cacheable = %v, want %v", index, got, test.want)
 		}
 	}
 }
 
+func TestSharedMaxAgeDoesNotChangeIsolatedCacheFreshness(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	shared, isolated := CacheScope{}, CacheScope{Partition: "fixture"}
+	headers := http.Header{"Cache-Control": {"max-age=600", "s-maxage=0"}}
+	if got := expiry(headers, shared, time.Hour, now); !got.Equal(now) {
+		t.Fatalf("shared expiry = %v, want %v", got, now)
+	}
+	if got := expiry(headers, isolated, time.Hour, now); !got.Equal(now.Add(10 * time.Minute)) {
+		t.Fatalf("isolated expiry = %v, want max-age", got)
+	}
+	headers.Set("Cache-Control", "s-maxage=60")
+	if !cacheable(http.MethodPost, headers, shared, 0) || cacheable(http.MethodPost, headers, isolated, 0) {
+		t.Fatal("s-maxage counts as explicit freshness only in a shared cache")
+	}
+	if !hasFreshnessDirective(headers, shared) || hasFreshnessDirective(headers, isolated) {
+		t.Fatal("s-maxage alone must update freshness on revalidation only in a shared cache")
+	}
+	headers.Set("Cache-Control", "s-maxage=invalid, max-age=600")
+	if got := expiry(headers, shared, time.Hour, now); !got.Equal(now) {
+		t.Fatalf("invalid shared expiry = %v, want stale", got)
+	}
+}
+
 func TestCacheKeyAndRecordHelpers(t *testing.T) {
-	if cacheKey("a", "GET", "https://x/", "en", nil) == cacheKey("b", "GET", "https://x/", "en", nil) {
+	if cacheIdentity(cacheScope("catalog", "a"), CacheOffering, false, "GET", "https://x/", "en", nil, 0) == cacheIdentity(cacheScope("catalog", "b"), CacheOffering, false, "GET", "https://x/", "en", nil, 0) {
 		t.Error("partitions share a cache key")
 	}
-	if cacheKey("a", "POST", "https://x/", "", []byte(`{"q":1}`)) == cacheKey("a", "POST", "https://x/", "", []byte(`{"q":2}`)) {
+	if cacheIdentity(CacheScope{}, CacheOfferingSearch, false, "POST", "https://x/", "", []byte(`{"q":1}`), 0) == cacheIdentity(CacheScope{}, CacheOfferingSearch, false, "POST", "https://x/", "", []byte(`{"q":2}`), 0) {
 		t.Error("request bodies share a cache key")
 	}
-	if _, cached, err := cachedRecord(t.Context(), nil, "key"); cached || err != nil {
+	if _, cached, err := (cacheBackend{}).get(t.Context(), CacheRequest{Key: "key"}); cached || err != nil {
 		t.Errorf("absent cache = %v, %v", cached, err)
 	}
-	if _, cached, err := cachedRecord(t.Context(), NewMemoryCache(), ""); cached || err != nil {
+	if _, cached, err := (cacheBackend{legacy: NewMemoryCache()}).get(t.Context(), CacheRequest{}); cached || err != nil {
 		t.Errorf("absent key = %v, %v", cached, err)
 	}
 	for _, status := range []int{301, 302, 303, 307, 308} {

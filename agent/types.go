@@ -67,6 +67,8 @@ type CacheRecord struct {
 	StoredAt     time.Time
 }
 
+// Cache is an adapter keyed by an opaque SDK-generated string. Use ScopedCache when the adapter
+// also needs the resource class or access context. Cache keys are not a durable storage format.
 type Cache interface {
 	Delete(context.Context, string) error
 	Get(context.Context, string) (CacheRecord, bool, error)
@@ -74,16 +76,20 @@ type Cache interface {
 }
 
 type ServiceClientOptions struct {
-	AcceptLanguage       string
-	AllowLocalNetwork    bool
-	Cache                Cache
-	CacheFallbacks       CacheFallbacks
-	CachePartition       string
-	HTTPClient           *http.Client
+	AcceptLanguage    string
+	AllowLocalNetwork bool
+	Cache             Cache
+	CacheFallbacks    CacheFallbacks
+	// CachePartition is a non-secret identifier for a stable catalog authentication context.
+	CachePartition string
+	HTTPClient     *http.Client
+	// SupportingHTTPClient must not attach credentials. Each custom client uses a separate cache partition.
 	SupportingHTTPClient *http.Client
 	InitialPageSize      int
 	MaxRedirects         int
-	ServiceURL           string
+	// ScopedCache may be supplied instead of Cache.
+	ScopedCache ScopedCache
+	ServiceURL  string
 }
 
 type CapabilityScope string

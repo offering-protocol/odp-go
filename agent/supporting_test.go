@@ -21,7 +21,7 @@ func TestResolveSchemaBundlesExternalReferencesAndValidates(t *testing.T) {
 		"https://schemas.example/gpu.json":  `{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"gpu":{"type":"string","minLength":2}}}`,
 	}
 	client := supportingTestClient(t, documents)
-	bundled, validator, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json")
+	bundled, validator, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestResolveSchemaHonorsNestedResourceIdentifiers(t *testing.T) {
 		"https://schemas.example/specifications/memory.json": `{"$schema":"https://json-schema.org/draft/2020-12/schema","minimum":1,"type":"integer"}`,
 	}
 	client := supportingTestClient(t, documents)
-	_, validator, err := client.resolveSchema(t.Context(), "https://schemas.example/catalog.json")
+	_, validator, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/catalog.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestResolveSchemaComposesExternalResourceWithFragmentDynamicReference(t *te
 		"https://schemas.example/common.json":   `{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.example/common.json","$dynamicAnchor":"node","type":"object","properties":{"children":{"type":"array","items":{"$dynamicRef":"#node"}},"name":{"type":"string"}},"required":["name"]}`,
 	}
 	client := supportingTestClient(t, documents)
-	_, validator, err := client.resolveSchema(t.Context(), "https://schemas.example/offering.json")
+	_, validator, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/offering.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestResolveSchemaRejectsExternalDynamicReference(t *testing.T) {
 		client := supportingTestClient(t, map[string]string{
 			"https://schemas.example/root.json": strings.Replace(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$dynamicRef":REFERENCE}`, "REFERENCE", reference, 1),
 		})
-		_, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json")
+		_, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json")
 		if err == nil || err.Error() != "ODP Attribute Schema $dynamicRef must be a fragment-only reference" {
 			t.Fatalf("reference %s: error = %v", reference, err)
 		}
@@ -94,10 +94,10 @@ func TestAttributeSchemaUsesFallbackCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json"); err != nil {
+	if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json"); err != nil {
+	if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json"); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 1 {

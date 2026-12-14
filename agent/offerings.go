@@ -30,7 +30,7 @@ func (client *ServiceClient) GetOfferingDetails(ctx context.Context, id string) 
 		details.Issues = append(details.Issues, OfferingIssue{Message: err.Error(), Scope: OfferingIssueAttributeSchema})
 		return details, nil
 	}
-	schema, validator, err := client.resolveSchema(ctx, reference)
+	schema, validator, err := client.resolveSchema(ctx, CacheAttributeSchema, reference)
 	if err != nil {
 		details.Offering.Attributes = nil
 		details.Issues = append(details.Issues, OfferingIssue{Message: err.Error(), Scope: OfferingIssueAttributeSchema})
@@ -75,7 +75,7 @@ func (client *ServiceClient) ResolveAction(ctx context.Context, offeringID, acti
 		if err != nil {
 			return ResolvedAction{}, err
 		}
-		result.RequestSchema, _, err = client.resolveSchema(ctx, reference)
+		result.RequestSchema, _, err = client.resolveSchema(ctx, CacheActionRequestSchema, reference)
 		return result, err
 	}
 	if action.OpenAPI == nil {
