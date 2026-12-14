@@ -51,13 +51,13 @@ const supportingTarget = "https://schemas.example/root.json"
 
 const supportingBody = `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}`
 
-func supportingKey() string {
-	return cacheKey("anonymous:attribute-schema:application/schema+json", http.MethodGet, supportingTarget, "", nil)
+func supportingKey(client *ServiceClient) string {
+	return client.supportingIdentity(supportingTarget, CacheAttributeSchema, "application/schema+json", time.Minute).Key
 }
 
 // fetchSupporting asks for one supporting document through the client's real caching path.
 func fetchSupporting(client *ServiceClient) (map[string]any, error) {
-	return client.supportingJSON(context.Background(), supportingTarget, "attribute-schema",
+	return client.supportingJSON(context.Background(), supportingTarget, CacheAttributeSchema,
 		"application/schema+json", []string{"application/schema+json"}, 65_536, maximumResourceDepth, time.Minute)
 }
 
@@ -123,12 +123,12 @@ func TestSupportingRevalidationRefreshesTheStoredLifetime(t *testing.T) {
 		},
 	} {
 		cache := newCountingCache()
-		cache.records[supportingKey()] = test.record
 		var conditional string
 		client := supportingClientWith(t, cache, func(request *http.Request) (*http.Response, error) {
 			conditional = request.Header.Get("If-None-Match")
 			return notModified(test.headers), nil
 		})
+		cache.records[supportingKey(client)] = test.record
 		document, err := fetchSupporting(client)
 		if err != nil || document["type"] != "object" {
 			t.Errorf("%s: document = %v, err = %v", name, document, err)
@@ -137,7 +137,7 @@ func TestSupportingRevalidationRefreshesTheStoredLifetime(t *testing.T) {
 		if conditional != `"v1"` {
 			t.Errorf("%s: If-None-Match = %q", name, conditional)
 		}
-		refreshed, kept := cache.records[supportingKey()]
+		refreshed, kept := cache.records[supportingKey(client)]
 		if kept != test.wantKept {
 			t.Errorf("%s: entry kept = %t", name, kept)
 			continue
@@ -150,15 +150,15 @@ func TestSupportingRevalidationRefreshesTheStoredLifetime(t *testing.T) {
 
 func TestSupportingRevalidationSendsEveryValidatorItHolds(t *testing.T) {
 	cache := newCountingCache()
-	cache.records[supportingKey()] = CacheRecord{
-		Body: []byte(supportingBody), ETag: `"v1"`, ExpiresAt: time.Now().Add(-time.Minute),
-		LastModified: "Wed, 21 Oct 2026 07:28:00 GMT", StoredAt: time.Now().Add(-2 * time.Minute),
-	}
 	var modifiedSince string
 	client := supportingClientWith(t, cache, func(request *http.Request) (*http.Response, error) {
 		modifiedSince = request.Header.Get("If-Modified-Since")
 		return notModified(nil), nil
 	})
+	cache.records[supportingKey(client)] = CacheRecord{
+		Body: []byte(supportingBody), ETag: `"v1"`, ExpiresAt: time.Now().Add(-time.Minute),
+		LastModified: "Wed, 21 Oct 2026 07:28:00 GMT", StoredAt: time.Now().Add(-2 * time.Minute),
+	}
 	if _, err := fetchSupporting(client); err != nil {
 		t.Fatal(err)
 	}
@@ -185,13 +185,13 @@ func TestSupportingRevalidationValidatesAndUpdatesMetadata(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cache := newCountingCache()
-			cache.records[supportingKey()] = CacheRecord{
-				Body: []byte(supportingBody), ETag: `"v1"`, ExpiresAt: time.Now().Add(-time.Minute),
-				FinalURL: supportingTarget, LastModified: "Wed, 21 Oct 2026 07:28:00 GMT", StoredAt: time.Now().Add(-2 * time.Minute),
-			}
 			client := supportingClientWith(t, cache, func(*http.Request) (*http.Response, error) {
 				return notModified(test.headers), nil
 			})
+			cache.records[supportingKey(client)] = CacheRecord{
+				Body: []byte(supportingBody), ETag: `"v1"`, ExpiresAt: time.Now().Add(-time.Minute),
+				FinalURL: supportingTarget, LastModified: "Wed, 21 Oct 2026 07:28:00 GMT", StoredAt: time.Now().Add(-2 * time.Minute),
+			}
 			_, err := fetchSupporting(client)
 			if test.wantErr == "" && err != nil {
 				t.Fatal(err)
@@ -199,7 +199,7 @@ func TestSupportingRevalidationValidatesAndUpdatesMetadata(t *testing.T) {
 			if test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)) {
 				t.Fatalf("error = %v", err)
 			}
-			record, kept := cache.records[supportingKey()]
+			record, kept := cache.records[supportingKey(client)]
 			if kept != test.wantKept {
 				t.Fatalf("entry kept = %t", kept)
 			}
@@ -248,10 +248,10 @@ func TestSupportingCacheFailuresAreReported(t *testing.T) {
 		} else {
 			cache.deleteErr = failure
 		}
-		if test.record != nil {
-			cache.records[supportingKey()] = *test.record
-		}
 		client := supportingClientWith(t, cache, test.handler)
+		if test.record != nil {
+			cache.records[supportingKey(client)] = *test.record
+		}
 		if _, err := fetchSupporting(client); !errors.Is(err, failure) {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -300,15 +300,15 @@ func TestSupportingRedirectsAreFollowedAndBounded(t *testing.T) {
 
 func TestAFreshButUnreadableEntryIsEvicted(t *testing.T) {
 	cache := newCountingCache()
-	cache.records[supportingKey()] = CacheRecord{Body: []byte("{not json"), ExpiresAt: time.Now().Add(time.Hour), StoredAt: time.Now()}
 	client := supportingClientWith(t, cache, func(*http.Request) (*http.Response, error) {
 		t.Error("a fresh entry was revalidated")
 		return nil, errors.New("unreachable")
 	})
+	cache.records[supportingKey(client)] = CacheRecord{Body: []byte("{not json"), ExpiresAt: time.Now().Add(time.Hour), StoredAt: time.Now()}
 	if _, err := fetchSupporting(client); err == nil {
 		t.Fatal("an undecodable cached body was served")
 	}
-	if _, kept := cache.records[supportingKey()]; kept {
+	if _, kept := cache.records[supportingKey(client)]; kept {
 		t.Fatal("an undecodable entry was kept")
 	}
 }

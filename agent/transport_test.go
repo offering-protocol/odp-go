@@ -1,17 +1,17 @@
 package agent
 
 import (
-	"strings"
+	"encoding/hex"
 	"testing"
 )
 
 func TestCacheKeyHashesRequestBody(t *testing.T) {
 	body := []byte(`{"query":"private catalog search"}`)
-	key := cacheKey("principal-1", "POST", "https://service.example/odp/offerings/search", "en", body)
-	if strings.Contains(key, "private catalog search") || !strings.Contains(key, "body_hash") {
+	key := cacheIdentity(cacheScope("catalog", "principal-1"), CacheOfferingSearch, false, "POST", "https://service.example/odp/offerings/search", "en", body, 0).Key
+	if digest, err := hex.DecodeString(key); err != nil || len(digest) != 32 {
 		t.Fatalf("cache key = %q", key)
 	}
-	other := cacheKey("principal-2", "POST", "https://service.example/odp/offerings/search", "en", body)
+	other := cacheIdentity(cacheScope("catalog", "principal-2"), CacheOfferingSearch, false, "POST", "https://service.example/odp/offerings/search", "en", body, 0).Key
 	if key == other {
 		t.Fatal("cache partitions produced the same key")
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,17 +43,19 @@ func searchRefinementPolicy(requested []string) refinementPolicy {
 }
 
 type ServiceClient struct {
-	acceptLanguage   string
-	client           *http.Client
-	fallbacks        CacheFallbacks
-	initialPageSize  int
-	inspectionGate   chan struct{}
-	maxRedirects     int
-	partition        string
-	requestCache     Cache
-	serviceOrigin    string
-	supportingClient *http.Client
-	supportingCache  Cache
+	acceptLanguage    string
+	allowLocalNetwork bool
+	client            *http.Client
+	fallbacks         CacheFallbacks
+	initialPageSize   int
+	inspectionGate    chan struct{}
+	maxRedirects      int
+	requestCache      cacheBackend
+	requestScope      CacheScope
+	serviceOrigin     string
+	supportingCache   cacheBackend
+	supportingClient  *http.Client
+	supportingScope   CacheScope
 }
 
 func NewServiceClient(options ServiceClientOptions) (*ServiceClient, error) {
@@ -60,9 +63,8 @@ func NewServiceClient(options ServiceClientOptions) (*ServiceClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	hasCachePartition := options.CachePartition != ""
-	if !hasCachePartition {
-		options.CachePartition = "public"
+	if options.Cache != nil && options.ScopedCache != nil {
+		return nil, errors.New("provide Cache or ScopedCache, not both")
 	}
 	if options.InitialPageSize == 0 {
 		options.InitialPageSize = 50
@@ -108,18 +110,25 @@ func NewServiceClient(options ServiceClientOptions) (*ServiceClient, error) {
 	}
 	supportingClient := *supportingBase
 	supportingClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	cache := options.Cache
-	if cache == nil {
-		cache = NewMemoryCache()
+	supportingClient.Jar = nil
+	cache := cacheBackend{legacy: options.Cache, scoped: options.ScopedCache}
+	if !cache.enabled() {
+		cache.legacy = NewMemoryCache()
 	}
 	requestCache := cache
-	if options.HTTPClient != nil && !hasCachePartition {
-		requestCache = nil
+	var requestScope, supportingScope CacheScope
+	if options.CachePartition != "" {
+		requestScope = cacheScope("catalog", options.CachePartition)
+	} else if options.HTTPClient != nil {
+		requestCache = cacheBackend{}
+	}
+	if options.SupportingHTTPClient != nil {
+		supportingScope = cacheScope("supporting-client", rand.Text())
 	}
 	return &ServiceClient{
-		acceptLanguage: options.AcceptLanguage, client: &client, fallbacks: fallbacks,
+		acceptLanguage: options.AcceptLanguage, allowLocalNetwork: options.AllowLocalNetwork, client: &client, fallbacks: fallbacks,
 		initialPageSize: options.InitialPageSize, inspectionGate: make(chan struct{}, 1), maxRedirects: options.MaxRedirects,
-		partition: options.CachePartition, requestCache: requestCache, serviceOrigin: serviceOrigin, supportingCache: cache, supportingClient: &supportingClient,
+		requestCache: requestCache, requestScope: requestScope, serviceOrigin: serviceOrigin, supportingCache: cache, supportingClient: &supportingClient, supportingScope: supportingScope,
 	}, nil
 }
 
@@ -138,7 +147,7 @@ func (client *ServiceClient) Inspect(ctx context.Context) (Inspection, error) {
 		_, err := odp.ParseAgentServiceDocument(data)
 		return err
 	}
-	result, err := request(ctx, client.client, http.MethodGet, target, nil, client.acceptLanguage, client.maxRedirects, maximumDocumentBytes, client.requestCache, cacheKey(client.partition, http.MethodGet, target, client.acceptLanguage, nil), client.fallbacks.ServiceDocument, validate)
+	result, err := client.requestCatalog(ctx, CacheServiceDocument, http.MethodGet, target, nil, maximumDocumentBytes, client.fallbacks.ServiceDocument, validate)
 	if err != nil {
 		return Inspection{}, err
 	}
@@ -304,7 +313,10 @@ func (client *ServiceClient) getWithInspection(ctx context.Context, inspection I
 	query := target.Query()
 	query.Set("representation", string(defaultRepresentation(representation, odp.RepresentationFull)))
 	target.RawQuery = query.Encode()
-	key := cacheKey(client.partition, http.MethodGet, target.String(), client.acceptLanguage, nil)
+	resource := CacheOffering
+	if operation == odp.OperationGetCollection {
+		resource = CacheCollection
+	}
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumResourceDepth {
 			return errors.New("ODP response exceeds its nesting-depth limit")
@@ -328,7 +340,7 @@ func (client *ServiceClient) getWithInspection(ctx context.Context, inspection I
 		}
 		return requireResourceID(offering.ID, id, "Offering")
 	}
-	result, err := request(ctx, client.client, http.MethodGet, target.String(), nil, client.acceptLanguage, client.maxRedirects, maximumResourceBytes, client.requestCache, key, fallback, validate)
+	result, err := client.requestCatalog(ctx, resource, http.MethodGet, target.String(), nil, maximumResourceBytes, fallback, validate)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +414,7 @@ func (client *ServiceClient) continueCollectionPages(ctx context.Context, next s
 		if search {
 			fallback = client.fallbacks.Search
 		}
-		data, err := client.continueRequest(ctx, next, fallback, validate)
+		data, err := client.continueRequest(ctx, CacheCollectionContinuation, next, fallback, validate)
 		if err != nil {
 			yield(odp.Page[odp.Collection]{}, err)
 			return
@@ -470,7 +482,7 @@ func (client *ServiceClient) yieldCollectionPages(ctx context.Context, first odp
 			_, err := parseCollectionPage(data, representation)
 			return err
 		}
-		data, err := client.continueRequest(ctx, page.Next, fallback, validate)
+		data, err := client.continueRequest(ctx, CacheCollectionContinuation, page.Next, fallback, validate)
 		if err != nil {
 			yield(odp.Page[odp.Collection]{}, err)
 			return
@@ -550,7 +562,7 @@ func (client *ServiceClient) continueOfferingPages(ctx context.Context, next str
 		if search {
 			fallback = client.fallbacks.Search
 		}
-		data, err := client.continueRequest(ctx, next, fallback, validate)
+		data, err := client.continueRequest(ctx, CacheOfferingContinuation, next, fallback, validate)
 		if err != nil {
 			yield(odp.OfferingPage[odp.Offering]{}, err)
 			return
@@ -565,7 +577,7 @@ func (client *ServiceClient) continueOfferingPages(ctx context.Context, next str
 			pages = maximumTraversalPages
 		}
 		load := func(ctx context.Context, reference string) ([]byte, error) {
-			return client.continueRequest(ctx, reference, fallback, validate)
+			return client.continueRequest(ctx, CacheOfferingContinuation, reference, fallback, validate)
 		}
 		for current, err := range iterateOfferingPages(ctx, page, search, representation, pages, next, load) {
 			if err != nil {
@@ -616,7 +628,7 @@ func (client *ServiceClient) offeringPages(ctx context.Context, operation odp.Op
 				_, err := parseOfferingPage(data, operation == odp.OperationSearchOfferings, representation, refinementPolicy{})
 				return err
 			}
-			return client.continueRequest(ctx, next, fallback, validate)
+			return client.continueRequest(ctx, CacheOfferingContinuation, next, fallback, validate)
 		}
 		for current, err := range iterateOfferingPages(ctx, page, operation == odp.OperationSearchOfferings, representation, pages, "", load) {
 			if err != nil {
@@ -688,7 +700,15 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 	if operation == odp.OperationSearchCollections || operation == odp.OperationSearchOfferings {
 		fallback = client.fallbacks.Search
 	}
-	key := cacheKey(client.partition, method, target.String(), client.acceptLanguage, encoded)
+	resource := CacheOfferingList
+	switch operation {
+	case odp.OperationListCollections:
+		resource = CacheCollectionList
+	case odp.OperationSearchCollections:
+		resource = CacheCollectionSearch
+	case odp.OperationSearchOfferings:
+		resource = CacheOfferingSearch
+	}
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumResourceDepth {
 			return errors.New("ODP response exceeds its nesting-depth limit")
@@ -700,20 +720,24 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 		_, err := parseOfferingPage(data, operation == odp.OperationSearchOfferings, defaultRepresentation(options.Representation, odp.RepresentationTerse), policy)
 		return err
 	}
-	result, err := request(ctx, client.client, method, target.String(), encoded, client.acceptLanguage, client.maxRedirects, maximumResourceBytes, client.requestCache, key, fallback, validate)
+	result, err := client.requestCatalog(ctx, resource, method, target.String(), encoded, maximumResourceBytes, fallback, validate)
 	if err != nil {
 		return nil, err
 	}
 	return result.body, nil
 }
 
-func (client *ServiceClient) continueRequest(ctx context.Context, reference string, fallback time.Duration, validate func([]byte) error) ([]byte, error) {
+func (client *ServiceClient) requestCatalog(ctx context.Context, resource CacheResource, method, target string, body []byte, maximumBytes int64, fallback time.Duration, validate func([]byte) error) (responseData, error) {
+	identity := cacheIdentity(client.requestScope, resource, client.allowLocalNetwork, method, target, client.acceptLanguage, body, fallback)
+	return request(ctx, client.client, method, target, body, client.acceptLanguage, client.maxRedirects, maximumBytes, client.requestCache, identity, fallback, validate)
+}
+
+func (client *ServiceClient) continueRequest(ctx context.Context, resource CacheResource, reference string, fallback time.Duration, validate func([]byte) error) ([]byte, error) {
 	target, err := odp.ResolveContinuation(reference, client.serviceOrigin)
 	if err != nil {
 		return nil, err
 	}
-	key := cacheKey(client.partition, http.MethodGet, target.String(), client.acceptLanguage, nil)
-	result, err := request(ctx, client.client, http.MethodGet, target.String(), nil, client.acceptLanguage, client.maxRedirects, maximumResourceBytes, client.requestCache, key, fallback, validate)
+	result, err := client.requestCatalog(ctx, resource, http.MethodGet, target.String(), nil, maximumResourceBytes, fallback, validate)
 	if err != nil {
 		return nil, err
 	}

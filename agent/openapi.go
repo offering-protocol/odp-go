@@ -19,7 +19,7 @@ const (
 var openAPIVersion = regexp.MustCompile(`^3\.1\.\d+(?:[-+].*)?$`)
 
 func (client *ServiceClient) resolveOpenAPI(ctx context.Context, target, operationID string) (map[string]any, map[string]any, error) {
-	document, err := client.supportingJSON(ctx, target, "openapi", "application/vnd.oai.openapi+json;version=3.1, application/json;q=0.9", []string{"application/vnd.oai.openapi+json", "application/json"}, maximumOpenAPIBytes, maximumOpenAPIDepth, 0)
+	document, err := client.supportingJSON(ctx, target, CacheOpenAPIDocument, "application/vnd.oai.openapi+json;version=3.1, application/json;q=0.9", []string{"application/vnd.oai.openapi+json", "application/json"}, maximumOpenAPIBytes, maximumOpenAPIDepth, 0)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -22,7 +22,7 @@ const (
 	maximumAttributeDepth        = 8
 )
 
-func (client *ServiceClient) resolveSchema(ctx context.Context, reference string) (map[string]any, *jsonschema.Schema, error) {
+func (client *ServiceClient) resolveSchema(ctx context.Context, resource CacheResource, reference string) (map[string]any, *jsonschema.Schema, error) {
 	rootURL, err := url.Parse(reference)
 	if err != nil || rootURL.Scheme != "https" || rootURL.Host == "" {
 		return nil, nil, errors.New("ODP Attribute Schema URL must use HTTPS")
@@ -41,7 +41,7 @@ func (client *ServiceClient) resolveSchema(ctx context.Context, reference string
 		if depth > maximumAttributeDepth {
 			return errors.New("ODP Attribute Schema graph exceeds eight reference levels")
 		}
-		document, err := client.supportingJSON(ctx, documentURL, "attribute-schema", attributeSchemaMediaType, []string{attributeSchemaMediaType}, maximumAttributeDocumentSize, maximumResourceDepth, client.fallbacks.AttributeSchema)
+		document, err := client.supportingJSON(ctx, documentURL, resource, attributeSchemaMediaType, []string{attributeSchemaMediaType}, maximumAttributeDocumentSize, maximumResourceDepth, client.fallbacks.AttributeSchema)
 		if err != nil {
 			return err
 		}

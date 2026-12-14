@@ -3,8 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,8 +39,8 @@ type responseData struct {
 	status    int
 }
 
-func request(ctx context.Context, client *http.Client, method, target string, body []byte, acceptLanguage string, maxRedirects int, maximumBytes int64, cache Cache, cacheKey string, fallback time.Duration, validate func([]byte) error) (responseData, error) {
-	record, cached, err := cachedRecord(ctx, cache, cacheKey)
+func request(ctx context.Context, client *http.Client, method, target string, body []byte, acceptLanguage string, maxRedirects int, maximumBytes int64, cache cacheBackend, identity CacheRequest, fallback time.Duration, validate func([]byte) error) (responseData, error) {
+	record, cached, err := cache.get(ctx, identity)
 	if err != nil {
 		return responseData{}, err
 	}
@@ -53,7 +51,7 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 		if requestedErr == nil && finalErr == nil && requestedOrigin == finalOrigin {
 			currentTarget = record.FinalURL
 		} else {
-			_ = cache.Delete(ctx, cacheKey)
+			_ = cache.delete(ctx, identity)
 			cached = false
 			record = CacheRecord{}
 		}
@@ -61,7 +59,7 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 	if cached && time.Now().Before(record.ExpiresAt) {
 		if validate != nil {
 			if err := validate(record.Body); err != nil {
-				_ = cache.Delete(ctx, cacheKey)
+				_ = cache.delete(ctx, identity)
 				return responseData{}, err
 			}
 		}
@@ -144,26 +142,26 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 			// not the one held, the cached body is a different representation and serving it answers
 			// with content the Service did not confirm.
 			if echoed := response.Header.Get("ETag"); echoed != "" && echoed != record.ETag {
-				_ = cache.Delete(ctx, cacheKey)
+				_ = cache.delete(ctx, identity)
 				return responseData{}, errors.New("ODP 304 confirmed a validator the cache does not hold")
 			}
 			// Revalidation can introduce a Vary the cache key does not cover; refreshing the entry
 			// anyway would serve one variant for every request.
 			if !supportedVary(response.Header.Values("Vary")) {
-				if err := cache.Delete(ctx, cacheKey); err != nil {
+				if err := cache.delete(ctx, identity); err != nil {
 					return responseData{}, err
 				}
 				return responseData{body: record.Body, finalURL: current.String(), freshness: FreshnessRevalidated, status: record.Status}, nil
 			}
 			if validate != nil {
 				if err := validate(record.Body); err != nil {
-					_ = cache.Delete(ctx, cacheKey)
+					_ = cache.delete(ctx, identity)
 					return responseData{}, err
 				}
 			}
 			now := time.Now()
-			if hasFreshnessDirective(response.Header) {
-				record.ExpiresAt = expiry(response.Header, fallback, now)
+			if hasFreshnessDirective(response.Header, identity.Scope) {
+				record.ExpiresAt = expiry(response.Header, identity.Scope, fallback, now)
 			} else {
 				lifetime := time.Duration(0)
 				if !record.StoredAt.IsZero() {
@@ -182,13 +180,13 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 			}
 			record.FinalURL = current.String()
 			record.StoredAt = now
-			if _, noStore := cacheDirectives(response.Header.Get("Cache-Control"))["no-store"]; noStore {
-				if err := cache.Delete(ctx, cacheKey); err != nil {
+			if storageForbidden(response.Header, identity.Scope) {
+				if err := cache.delete(ctx, identity); err != nil {
 					return responseData{}, err
 				}
 				return responseData{body: record.Body, finalURL: record.FinalURL, freshness: FreshnessRevalidated, status: record.Status}, nil
 			}
-			if err := cache.Set(ctx, cacheKey, record); err != nil {
+			if err := cache.set(ctx, identity, record); err != nil {
 				return responseData{}, err
 			}
 			return responseData{body: record.Body, finalURL: record.FinalURL, freshness: FreshnessRevalidated, status: record.Status}, nil
@@ -201,30 +199,23 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 				return responseData{}, err
 			}
 		}
-		if cache != nil && cacheKey != "" {
-			if cacheable(method, response.Header, fallback) {
+		if cache.enabled() && identity.Key != "" {
+			if cacheable(method, response.Header, identity.Scope, fallback) {
 				now := time.Now()
 				record = CacheRecord{
-					Body: result.body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, fallback, now),
+					Body: result.body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, identity.Scope, fallback, now),
 					FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: result.status, StoredAt: now,
 				}
-				if err := cache.Set(ctx, cacheKey, record); err != nil {
+				if err := cache.set(ctx, identity, record); err != nil {
 					return responseData{}, err
 				}
-			} else if err := cache.Delete(ctx, cacheKey); err != nil {
+			} else if err := cache.delete(ctx, identity); err != nil {
 				return responseData{}, err
 			}
 		}
 		result.freshness = FreshnessFetched
 		return result, nil
 	}
-}
-
-func cachedRecord(ctx context.Context, cache Cache, key string) (CacheRecord, bool, error) {
-	if cache == nil || key == "" {
-		return CacheRecord{}, false, nil
-	}
-	return cache.Get(ctx, key)
 }
 
 func consumeResponse(response *http.Response, limit int64) (responseData, error) {
@@ -273,22 +264,27 @@ func responseError(response responseData) error {
 	}
 }
 
-func expiry(header http.Header, fallback time.Duration, now time.Time) time.Time {
-	control := cacheDirectives(header.Get("Cache-Control"))
+func expiry(header http.Header, scope CacheScope, fallback time.Duration, now time.Time) time.Time {
+	control := responseCacheDirectives(header)
 	if _, found := control["no-store"]; found {
 		return now
 	}
 	if _, found := control["no-cache"]; found {
 		return now
 	}
-	if value, found := control["max-age"]; found {
+	if value, found := freshnessMaxAge(control, scope); found {
 		seconds, err := strconv.ParseInt(value, 10, 64)
 		if err == nil && seconds >= 0 {
 			age, ageErr := strconv.ParseInt(strings.TrimSpace(header.Get("Age")), 10, 64)
 			if ageErr == nil && age > 0 {
 				seconds = max(0, seconds-age)
 			}
-			return now.Add(time.Duration(seconds) * time.Second)
+			return now.Add(time.Duration(min(seconds, int64((1<<63-1)/time.Second))) * time.Second)
+		}
+		if scope.Partition == "" {
+			if _, sharedAge := control["s-maxage"]; sharedAge {
+				return now
+			}
 		}
 	}
 	if value, err := http.ParseTime(header.Get("Expires")); err == nil {
@@ -314,29 +310,40 @@ func cacheDirectives(value string) map[string]string {
 	return result
 }
 
-func hasFreshnessDirective(header http.Header) bool {
-	control := cacheDirectives(header.Get("Cache-Control"))
-	for _, name := range []string{"max-age", "no-cache", "no-store"} {
-		if _, found := control[name]; found {
-			return true
-		}
-	}
-	return header.Get("Expires") != ""
+func responseCacheDirectives(header http.Header) map[string]string {
+	return cacheDirectives(strings.Join(header.Values("Cache-Control"), ","))
 }
 
-func cacheable(method string, header http.Header, fallback time.Duration) bool {
+func freshnessMaxAge(control map[string]string, scope CacheScope) (string, bool) {
+	if scope.Partition == "" {
+		if value, found := control["s-maxage"]; found {
+			return value, true
+		}
+	}
+	value, found := control["max-age"]
+	return value, found
+}
+
+func hasFreshnessDirective(header http.Header, scope CacheScope) bool {
+	control := responseCacheDirectives(header)
+	_, noCache := control["no-cache"]
+	_, noStore := control["no-store"]
+	return noCache || noStore || explicitFreshness(header, control, scope)
+}
+
+func cacheable(method string, header http.Header, scope CacheScope, fallback time.Duration) bool {
 	if fallback < 0 || (method != http.MethodGet && method != http.MethodPost) {
 		return false
 	}
 	if !supportedVary(header.Values("Vary")) {
 		return false
 	}
-	control := cacheDirectives(header.Get("Cache-Control"))
-	if _, found := control["no-store"]; found {
+	control := responseCacheDirectives(header)
+	if storageForbiddenBy(control, scope) {
 		return false
 	}
 	_, noCache := control["no-cache"]
-	return (method == http.MethodGet && (fallback > 0 || noCache)) || explicitFreshness(header)
+	return (method == http.MethodGet && (fallback > 0 || noCache)) || explicitFreshness(header, control, scope)
 }
 
 func supportedVary(headers []string) bool {
@@ -352,25 +359,19 @@ func supportedVary(headers []string) bool {
 	return true
 }
 
-func explicitFreshness(header http.Header) bool {
-	_, maximumAge := cacheDirectives(header.Get("Cache-Control"))["max-age"]
+func explicitFreshness(header http.Header, control map[string]string, scope CacheScope) bool {
+	_, maximumAge := freshnessMaxAge(control, scope)
 	return maximumAge || header.Get("Expires") != ""
 }
 
-func cacheKey(partition, method, target, language string, body []byte) string {
-	value := struct {
-		BodyHash  string `json:"body_hash,omitempty"`
-		Language  string `json:"language,omitempty"`
-		Method    string `json:"method"`
-		Partition string `json:"partition"`
-		URL       string `json:"url"`
-	}{Language: language, Method: method, Partition: partition, URL: target}
-	if body != nil {
-		digest := sha256.Sum256(body)
-		value.BodyHash = fmt.Sprintf("%x", digest)
-	}
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
+func storageForbidden(header http.Header, scope CacheScope) bool {
+	return storageForbiddenBy(responseCacheDirectives(header), scope)
+}
+
+func storageForbiddenBy(directives map[string]string, scope CacheScope) bool {
+	_, private := directives["private"]
+	_, noStore := directives["no-store"]
+	return noStore || (private && scope.Partition == "")
 }
 
 func redirectStatus(status int) bool {

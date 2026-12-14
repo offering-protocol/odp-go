@@ -218,7 +218,7 @@ func TestSchemaGraphsShareDocumentsAndKeepTheirOwnDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundled, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json")
+	bundled, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestNestedVocabulariesAreCheckedToo(t *testing.T) {
 	client := supportingTestClient(t, map[string]string{
 		"https://schemas.example/root.json": `{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"inner":{"$vocabulary":{"https://example.com/vocab/custom":true}}},"type":"object"}`,
 	})
-	_, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json")
+	_, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json")
 	if err == nil || !strings.Contains(err.Error(), "unsupported vocabulary") {
 		t.Fatalf("err = %v", err)
 	}
@@ -250,7 +250,7 @@ func TestNestedSchemaReferencesAreResolvedBeforeTheyAreFollowed(t *testing.T) {
 		"a nested reference that is not a URL":  `{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"inner":{"$ref":"https://[::1/x"}},"type":"object"}`,
 	} {
 		client := supportingTestClient(t, map[string]string{"https://schemas.example/root.json": document})
-		if _, _, err := client.resolveSchema(t.Context(), "https://schemas.example/root.json"); err == nil {
+		if _, _, err := client.resolveSchema(t.Context(), CacheAttributeSchema, "https://schemas.example/root.json"); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
