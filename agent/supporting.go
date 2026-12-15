@@ -42,22 +42,37 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 			_ = client.supportingCache.delete(ctx, identity)
 			cached = false
 			record = CacheRecord{}
+		} else if time.Now().Before(record.RedirectExpiresAt) {
+			current, err = url.Parse(record.FinalURL)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			record.RedirectExpiresAt = time.Time{}
 		}
 	}
-	if cached && time.Now().Before(record.ExpiresAt) {
-		document, decodeErr := decodeSupportingJSON(record.Body)
-		if decodeErr != nil {
-			_ = client.supportingCache.delete(ctx, identity)
-		}
-		return document, decodeErr
-	}
+	allowStorage := true
 	for redirects := 0; ; redirects++ {
+		matches := cached && record.matches(http.MethodGet, current.String(), target)
+		if matches && time.Now().Before(record.ExpiresAt) {
+			document, decodeErr := decodeSupportingJSON(record.Body)
+			if decodeErr != nil {
+				_ = client.supportingCache.delete(ctx, identity)
+				return nil, decodeErr
+			}
+			if redirects > 0 && time.Now().Before(record.RedirectExpiresAt) {
+				if err := client.supportingCache.set(ctx, identity, record); err != nil {
+					return nil, err
+				}
+			}
+			return document, nil
+		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, current.String(), nil)
 		if err != nil {
 			return nil, err
 		}
 		request.Header.Set("Accept", accept)
-		if cached {
+		if matches {
 			if record.ETag != "" {
 				request.Header.Set("If-None-Match", record.ETag)
 			}
@@ -84,10 +99,17 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 			if originErr != nil || nextOrigin != origin {
 				return nil, errors.New("ODP supporting document redirect changed origin")
 			}
+			if !record.followRedirect(response.Header, identity.Scope) {
+				if err := client.supportingCache.delete(ctx, identity); err != nil {
+					return nil, err
+				}
+				allowStorage = false
+				cached = false
+			}
 			current = next
 			continue
 		}
-		if response.StatusCode == http.StatusNotModified && cached {
+		if response.StatusCode == http.StatusNotModified && matches {
 			_ = response.Body.Close()
 			if echoed := response.Header.Get("ETag"); echoed != "" && echoed != record.ETag {
 				_ = client.supportingCache.delete(ctx, identity)
@@ -133,12 +155,16 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			_ = response.Body.Close()
-			return nil, fmt.Errorf("ODP supporting document returned HTTP %d", response.StatusCode)
+			return nil, responseError(responseData{status: response.StatusCode, header: response.Header})
 		}
 		mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 		if mediaErr != nil || !slices.Contains(mediaTypes, strings.ToLower(mediaType)) {
 			_ = response.Body.Close()
 			return nil, errors.New("ODP supporting document has an unsupported media type")
+		}
+		if response.ContentLength > maximumBytes {
+			_ = response.Body.Close()
+			return nil, fmt.Errorf("%w: ODP supporting document exceeds its byte limit", ErrResponseLimitExceeded)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, maximumBytes+1))
 		_ = response.Body.Close()
@@ -155,9 +181,16 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 		if err != nil {
 			return nil, err
 		}
+		if !allowStorage {
+			return document, nil
+		}
 		if cacheable(http.MethodGet, response.Header, identity.Scope, fallback) {
 			now := time.Now()
-			record = CacheRecord{Body: body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, identity.Scope, fallback, now), FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: response.StatusCode, StoredAt: now}
+			record = CacheRecord{
+				RedirectExpiresAt: record.RedirectExpiresAt, FinalMethod: http.MethodGet,
+				Body: body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, identity.Scope, fallback, now),
+				FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: response.StatusCode, StoredAt: now,
+			}
 			if err := client.supportingCache.set(ctx, identity, record); err != nil {
 				return nil, err
 			}

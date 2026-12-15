@@ -28,60 +28,19 @@ func New(options AgentOptions) (*Agent, error) {
 
 func (agent *Agent) searchOfferingsAcrossServices(ctx context.Context, request FederatedSearchRequest) iter.Seq2[DiscoveryEvent, error] {
 	return func(yield func(DiscoveryEvent, error) bool) {
-		maxServices, err := bounded(request.MaxServices, 10, 1, 100, "maximum Services")
-		if err != nil {
-			yield(DiscoveryEvent{}, err)
-			return
-		}
-		maxOfferings, err := bounded(request.MaxOfferingsPerService, 10, 1, 100, "maximum Offerings per Service")
-		if err != nil {
-			yield(DiscoveryEvent{}, err)
-			return
-		}
-		concurrency, err := bounded(request.Concurrency, 4, 1, 16, "concurrency")
-		if err != nil {
-			yield(DiscoveryEvent{}, err)
-			return
-		}
-		services := make([]directory.Service, 0, maxServices)
-		for service, err := range agent.directory.SearchServices(ctx, request.Services, directory.IterationOptions{MaxItems: maxServices}).Items {
+		for result, err := range agent.SearchOfferingResultsAcrossServices(ctx, request) {
 			if err != nil {
 				yield(DiscoveryEvent{}, err)
 				return
 			}
-			services = append(services, service)
-		}
-		workContext, cancel := context.WithCancel(ctx)
-		defer cancel()
-		results := make([]chan []DiscoveryEvent, len(services))
-		semaphore := make(chan struct{}, concurrency)
-		for index, service := range services {
-			results[index] = make(chan []DiscoveryEvent, 1)
-			go func() {
-				var events []DiscoveryEvent
-				select {
-				case semaphore <- struct{}{}:
-					defer func() { <-semaphore }()
-					events = agent.searchService(workContext, service, request.Offerings, maxOfferings)
-				case <-workContext.Done():
-					events = []DiscoveryEvent{{Err: workContext.Err(), Service: service, Type: DiscoveryIssue}}
+			if result.Err != nil {
+				if !yield(DiscoveryEvent{Type: DiscoveryIssue, Service: result.Service, Err: result.Err}, nil) {
+					return
 				}
-				select {
-				case results[index] <- events:
-				case <-workContext.Done():
-				}
-			}()
-		}
-		for _, result := range results {
-			var serviceResults []DiscoveryEvent
-			select {
-			case serviceResults = <-result:
-			case <-ctx.Done():
-				yield(DiscoveryEvent{}, ctx.Err())
-				return
+				continue
 			}
-			for _, event := range serviceResults {
-				if !yield(event, nil) {
+			for _, offering := range result.Offerings {
+				if !yield(DiscoveryEvent{Type: DiscoveryOffering, Service: result.Service, Offering: &offering}, nil) {
 					return
 				}
 			}
@@ -89,31 +48,99 @@ func (agent *Agent) searchOfferingsAcrossServices(ctx context.Context, request F
 	}
 }
 
-func (agent *Agent) searchService(ctx context.Context, service directory.Service, options OfferingSearchOptions, maximum int) []DiscoveryEvent {
+// SearchOfferingResultsAcrossServices yields one result per Service in directory order.
+// Service failures are carried by the result. Directory and traversal errors end iteration.
+func (agent *Agent) SearchOfferingResultsAcrossServices(ctx context.Context, request FederatedSearchRequest) iter.Seq2[ServiceOfferingResult, error] {
+	return func(yield func(ServiceOfferingResult, error) bool) {
+		maxServices, err := bounded(request.MaxServices, 10, 1, 100, "maximum Services")
+		if err != nil {
+			yield(ServiceOfferingResult{}, err)
+			return
+		}
+		maxOfferings, err := bounded(request.MaxOfferingsPerService, 10, 1, 100, "maximum Offerings per Service")
+		if err != nil {
+			yield(ServiceOfferingResult{}, err)
+			return
+		}
+		concurrency, err := bounded(request.Concurrency, 4, 1, 16, "concurrency")
+		if err != nil {
+			yield(ServiceOfferingResult{}, err)
+			return
+		}
+		services := make([]directory.Service, 0, maxServices)
+		for service, err := range agent.directory.SearchServices(ctx, request.Services, directory.IterationOptions{MaxItems: maxServices}).Items {
+			if err != nil {
+				yield(ServiceOfferingResult{}, err)
+				return
+			}
+			services = append(services, service)
+		}
+		workContext, cancel := context.WithCancel(ctx)
+		defer cancel()
+		results := make([]chan ServiceOfferingResult, len(services))
+		semaphore := make(chan struct{}, concurrency)
+		for index, service := range services {
+			results[index] = make(chan ServiceOfferingResult, 1)
+			go func() {
+				var result ServiceOfferingResult
+				select {
+				case semaphore <- struct{}{}:
+					defer func() { <-semaphore }()
+					result = agent.searchService(workContext, service, request.Offerings, maxOfferings)
+				case <-workContext.Done():
+					result = ServiceOfferingResult{Err: workContext.Err(), Service: service}
+				}
+				select {
+				case results[index] <- result:
+				case <-workContext.Done():
+				}
+			}()
+		}
+		for _, result := range results {
+			select {
+			case value := <-result:
+				if !yield(value, nil) {
+					return
+				}
+			case <-ctx.Done():
+				yield(ServiceOfferingResult{}, ctx.Err())
+				return
+			}
+		}
+	}
+}
+
+func (agent *Agent) searchService(ctx context.Context, service directory.Service, options OfferingSearchOptions, maximum int) ServiceOfferingResult {
 	client, err := agent.serviceClient(ctx, service)
 	if err != nil {
-		return []DiscoveryEvent{{Err: err, Service: service, Type: DiscoveryIssue}}
+		return ServiceOfferingResult{Service: service, Err: err}
 	}
 	options.MaxItems = maximum
 	options.Representation = "terse"
-	results := make([]DiscoveryEvent, 0, maximum)
-	sequence := client.SearchOfferings(ctx, options)
+	pages := client.SearchOfferingPages(ctx, options)
 	if !hasOfferingSearch(options) {
 		list := ListOptions{MaxItems: maximum, Representation: "terse"}
 		if options.CollectionID != "" {
-			sequence = client.ListCollectionOfferings(ctx, options.CollectionID, list)
+			pages = client.ListCollectionOfferingPages(ctx, options.CollectionID, list)
 		} else {
-			sequence = client.ListOfferings(ctx, list)
+			pages = client.ListOfferingPages(ctx, list)
 		}
 	}
-	for offering, err := range sequence {
+	result := ServiceOfferingResult{Service: service}
+	for page, err := range pages {
 		if err != nil {
-			return []DiscoveryEvent{{Err: err, Service: service, Type: DiscoveryIssue}}
+			return ServiceOfferingResult{Service: service, Err: err}
 		}
-		value := offering
-		results = append(results, DiscoveryEvent{Offering: &value, Service: service, Type: DiscoveryOffering})
+		if len(page.Refinements) > 0 {
+			result.Refinements = page.Refinements
+		}
+		remaining := maximum - len(result.Offerings)
+		result.Offerings = append(result.Offerings, page.Items[:min(remaining, len(page.Items))]...)
+		if len(result.Offerings) == maximum {
+			break
+		}
 	}
-	return results
+	return result
 }
 
 func hasOfferingSearch(options OfferingSearchOptions) bool {

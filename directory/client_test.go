@@ -265,7 +265,7 @@ func TestSearchStopsReadingOversizedResponse(t *testing.T) {
 		return response(http.StatusOK, strings.Repeat("x", 524_289), nil), nil
 	})
 	_, err := first(client(t, transport, directory.Production).SearchServices(t.Context(), directory.SearchRequest{}, directory.IterationOptions{}).Responses)
-	if err == nil || !strings.Contains(err.Error(), "byte limit") {
+	if !errors.Is(err, directory.ErrResponseLimitExceeded) {
 		t.Fatalf("error = %v", err)
 	}
 }

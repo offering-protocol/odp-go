@@ -71,9 +71,11 @@ reference with GET and applies the same-origin, response, redirect, and traversa
 
 Service Documents use a four-hour fallback freshness, Collections use one hour, and Offerings use
 five minutes. Service-provided `Cache-Control` or `Expires` metadata takes precedence. Search
-responses are cached only when the Service supplies explicit freshness metadata. Supplying a custom
-HTTP client disables catalog caching unless `CachePartition` identifies its stable access context;
-this prevents authenticated or payment-dependent representations from sharing a public cache key.
+responses are cached only when the Service supplies explicit freshness metadata. Stale searches use an
+unconditional POST. A redirect that changes the method to GET allows conditional validation of
+the GET target. Supplying a custom HTTP client disables catalog caching unless `CachePartition`
+identifies its stable access context. This prevents authenticated or payment-dependent
+representations from sharing a public cache key.
 
 `RequestError` preserves ODP Problem Details and response headers, exposes a stable error code, and
 marks rate-limit and server failures as retryable so application transports can compose AEP, MPP,
@@ -191,9 +193,29 @@ for event, err := range odpAgent.SearchOfferingsAcrossServices(ctx, request) {
 }
 ```
 
+Use `SearchOfferingResultsAcrossServices(ctx, request)` to retain refinement counts.
+Each `ServiceOfferingResult` identifies one Service, including Services with no matching Offerings.
+Check `result.Err` for a Service failure and the iterator error for a Directory or request failure.
+`result.Offerings` respects `MaxOfferingsPerService`. `result.Refinements` carries the initial page's
+typed buckets, counts and count relations for the full search. Keep groups separate by Service
+even when filter identifiers match.
+
 The defaults search at most 10 Services, retain at most 10 terse Offerings from each, and run four
 Service requests concurrently. The directory origin is fixed by the selected production or sandbox
 environment.
+
+Use `errors.Is(err, agent.ErrResponseLimitExceeded)` for oversized successful reads.
+For Service-specific failures, inspect `ServiceOfferingResult.Err` or `DiscoveryEvent.Err`.
+Linked capability and Attribute Schema failures retain the underlying error in
+`CapabilityIssue.Err` and `OfferingIssue.Err` so valid results remain usable.
+
+Cache adapters must preserve `CacheRecord.FinalMethod`, `FinalURL`, `RedirectExpiresAt` and
+`ExpiresAt`. Only an explicitly fresh redirect chain allows a lookup to skip the source.
+Otherwise the client checks the source before reusing a matching target or its validators.
+For oversized HTTP errors, check for `*agent.RequestError` with `errors.As` before testing
+`errors.Is(err, agent.ErrResponseLimitExceeded)`. A known status and a truncated error body
+can coexist. OpenAPI resolution preserves relative server declarations. The advertised source
+URL is not a verified base for a relative server after a redirect.
 
 Inspection filters unrecognized enrollment, payment, and trust protocol descriptors for compatible
 Agent processing. Recognized descriptors remain subject to current-version validation.

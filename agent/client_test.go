@@ -359,13 +359,14 @@ func TestServiceClientCachesOnlyValidatedRepresentationsAndRevalidates(t *testin
 		}
 	})
 
-	t.Run("revalidation starts at the cached same-origin final URL", func(t *testing.T) {
+	t.Run("a fresh redirect allows revalidation at the same-origin final URL", func(t *testing.T) {
 		var paths []string
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			paths = append(paths, request.URL.Path)
 			if request.URL.Path == "/.well-known/odp" {
 				headers := make(http.Header)
 				headers.Set("Location", "/discovery/odp")
+				headers.Set("Cache-Control", "max-age=600")
 				return response(http.StatusTemporaryRedirect, "", headers, ""), nil
 			}
 			if len(paths) == 2 {

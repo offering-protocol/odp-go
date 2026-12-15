@@ -62,9 +62,13 @@ type CacheRecord struct {
 	ETag         string
 	ExpiresAt    time.Time
 	FinalURL     string
+	FinalMethod  string
 	LastModified string
 	Status       int
 	StoredAt     time.Time
+
+	// RedirectExpiresAt bounds reuse of FinalURL independently of the target's freshness.
+	RedirectExpiresAt time.Time
 }
 
 // Cache is an adapter keyed by an opaque SDK-generated string. Use ScopedCache when the adapter
@@ -107,6 +111,7 @@ const (
 )
 
 type CapabilityIssue struct {
+	Err     error `json:"-"`
 	Kind    CapabilityKind
 	Message string
 	Scope   CapabilityScope
@@ -124,6 +129,7 @@ type SearchCapabilityCatalog struct {
 }
 
 type OfferingIssue struct {
+	Err      error `json:"-"`
 	ActionID string
 	Message  string
 	Scope    OfferingIssueScope
@@ -243,6 +249,13 @@ type FederatedSearchRequest struct {
 	MaxServices            int
 	Offerings              OfferingSearchOptions
 	Services               directory.SearchRequest
+}
+
+type ServiceOfferingResult struct {
+	Service     directory.Service
+	Offerings   []odp.Offering
+	Refinements []odp.RefinementGroup
+	Err         error
 }
 
 type DiscoveryEventType string

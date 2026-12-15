@@ -142,7 +142,7 @@ func (client *ServiceClient) Inspect(ctx context.Context) (Inspection, error) {
 	target := client.serviceOrigin + "/.well-known/odp"
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumDocumentDepth {
-			return errors.New("ODP Service Document exceeds its nesting-depth limit")
+			return fmt.Errorf("%w: ODP Service Document exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 		}
 		_, err := odp.ParseAgentServiceDocument(data)
 		return err
@@ -319,7 +319,7 @@ func (client *ServiceClient) getWithInspection(ctx context.Context, inspection I
 	}
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumResourceDepth {
-			return errors.New("ODP response exceeds its nesting-depth limit")
+			return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 		}
 		if operation == odp.OperationGetCollection {
 			collection, err := parseAgentCollection(data)
@@ -405,7 +405,7 @@ func (client *ServiceClient) continueCollectionPages(ctx context.Context, next s
 		representation := defaultRepresentation(options.Representation, odp.RepresentationTerse)
 		validate := func(data []byte) error {
 			if jsonvalue.Depth(data) > maximumResourceDepth {
-				return errors.New("ODP response exceeds its nesting-depth limit")
+				return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 			}
 			_, err := parseCollectionPage(data, representation)
 			return err
@@ -477,7 +477,7 @@ func (client *ServiceClient) yieldCollectionPages(ctx context.Context, first odp
 		visited[page.Next] = struct{}{}
 		validate := func(data []byte) error {
 			if jsonvalue.Depth(data) > maximumResourceDepth {
-				return errors.New("ODP response exceeds its nesting-depth limit")
+				return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 			}
 			_, err := parseCollectionPage(data, representation)
 			return err
@@ -553,7 +553,7 @@ func (client *ServiceClient) continueOfferingPages(ctx context.Context, next str
 		representation := defaultRepresentation(options.Representation, odp.RepresentationTerse)
 		validate := func(data []byte) error {
 			if jsonvalue.Depth(data) > maximumResourceDepth {
-				return errors.New("ODP response exceeds its nesting-depth limit")
+				return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 			}
 			_, err := parseOfferingPage(data, search, representation, refinementPolicy{})
 			return err
@@ -623,7 +623,7 @@ func (client *ServiceClient) offeringPages(ctx context.Context, operation odp.Op
 		load := func(ctx context.Context, next string) ([]byte, error) {
 			validate := func(data []byte) error {
 				if jsonvalue.Depth(data) > maximumResourceDepth {
-					return errors.New("ODP response exceeds its nesting-depth limit")
+					return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 				}
 				_, err := parseOfferingPage(data, operation == odp.OperationSearchOfferings, representation, refinementPolicy{})
 				return err
@@ -711,7 +711,7 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 	}
 	validate := func(data []byte) error {
 		if jsonvalue.Depth(data) > maximumResourceDepth {
-			return errors.New("ODP response exceeds its nesting-depth limit")
+			return fmt.Errorf("%w: ODP response exceeds its nesting-depth limit", ErrResponseLimitExceeded)
 		}
 		if operation == odp.OperationListCollections || operation == odp.OperationSearchCollections {
 			_, err := parseCollectionPage(data, defaultRepresentation(options.Representation, odp.RepresentationTerse))

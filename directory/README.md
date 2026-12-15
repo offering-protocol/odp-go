@@ -8,6 +8,10 @@ The production origin is fixed at `https://directory.offeringprotocol.org`. Sele
 the fixed `https://sandbox.inflowpay.ai` environment. Callers cannot configure another
 origin.
 
+Use `errors.Is(err, directory.ErrResponseLimitExceeded)` to identify oversized successful
+responses. HTTP failures retain their status in `*directory.RequestError` even when the
+error body exceeds the diagnostic limit.
+
 ## Search Services and Collections
 
 ```go
