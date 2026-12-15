@@ -57,7 +57,7 @@ func (client *ServiceClient) resolveSchema(ctx context.Context, resource CacheRe
 		}
 		graphBytes += len(encoded)
 		if graphBytes > maximumAttributeGraphSize {
-			return errors.New("ODP Attribute Schema graph exceeds its byte limit")
+			return fmt.Errorf("%w: ODP Attribute Schema graph exceeds its byte limit", ErrResponseLimitExceeded)
 		}
 		if err := requireSupportedVocabularies(document); err != nil {
 			return err

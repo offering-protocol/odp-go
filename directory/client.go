@@ -31,6 +31,8 @@ const (
 	maximumResponseBytes = 524_288
 )
 
+var ErrResponseLimitExceeded = errors.New("Directory response exceeds its byte limit")
+
 func New(options Options) (*Client, error) {
 	environment := options.Environment
 	if environment == "" {
@@ -245,22 +247,29 @@ func (client *Client) requestJSON(ctx context.Context, method string, target *ur
 
 func (client *Client) consumeResponse(response *http.Response) ([]byte, error) {
 	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		var data []byte
+		if response.ContentLength <= maximumErrorBytes {
+			body, err := io.ReadAll(io.LimitReader(response.Body, maximumErrorBytes+1))
+			if err == nil && len(body) <= maximumErrorBytes {
+				data = body
+			}
+		}
+		return nil, &RequestError{
+			Header: response.Header.Clone(), Message: failureMessage(response.Header, data, response.StatusCode),
+			Retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
+			Status:    response.StatusCode,
+		}
+	}
 	if response.ContentLength > maximumResponseBytes {
-		return nil, errors.New("Directory response exceeds its byte limit")
+		return nil, ErrResponseLimitExceeded
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maximumResponseBytes {
-		return nil, errors.New("Directory response exceeds its byte limit")
-	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, &RequestError{
-			Header: response.Header.Clone(), Message: failureMessage(response.Header, data, response.StatusCode),
-			Retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
-			Status:    response.StatusCode,
-		}
+		return nil, ErrResponseLimitExceeded
 	}
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
@@ -289,9 +298,6 @@ func failureMessage(header http.Header, data []byte, status int) string {
 	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err != nil || (!strings.EqualFold(mediaType, "application/json") && !strings.EqualFold(mediaType, "application/problem+json")) {
 		return summary
-	}
-	if len(data) > maximumErrorBytes {
-		data = data[:maximumErrorBytes]
 	}
 	var document struct {
 		Detail  string `json:"detail"`

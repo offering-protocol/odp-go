@@ -181,3 +181,114 @@ func TestAServiceDocumentThatCannotBeReadStopsEverything(t *testing.T) {
 		}
 	}
 }
+
+func TestFederatedRefinementsStayWithTheirService(t *testing.T) {
+	entry := strings.TrimSuffix(strings.TrimPrefix(oneService, `{"items":[`), `]}`)
+	var services []string
+	for _, name := range []string{"red", "available", "empty", "incompatible"} {
+		services = append(services, strings.Replace(entry, "catalog.example", name+".example", 1))
+	}
+	client, err := agent.New(agent.AgentOptions{
+		DirectoryHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return response(200, `{"items":[`+strings.Join(services, ",")+`]}`, nil, "application/json"), nil
+		})},
+		ServiceClient: func(_ context.Context, found directory.Service) (*agent.ServiceClient, error) {
+			return agent.NewServiceClient(agent.ServiceClientOptions{ServiceURL: found.ServiceOrigin, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/.well-known/odp" {
+					ops := []string{"get-offering", "list-offerings"}
+					if r.URL.Host != "incompatible.example" {
+						ops = append(ops, "search-offerings")
+					}
+					return response(200, documentJSON(ops...), nil, service.MediaType), nil
+				}
+				body := `{"odp_version":"1.0","items":[]}`
+				switch r.URL.Host {
+				case "red.example":
+					if r.Method == "POST" {
+						body = `{"odp_version":"1.0","items":[{"id":"one","name":"One"}],"next":"/opaque?token=A%2FB","refinements":[{"filter_id":"kind","values":[{"value":"red","count":17}]}]}`
+					} else if r.URL.RequestURI() == "/opaque?token=A%2FB" {
+						body = `{"odp_version":"1.0","items":[{"id":"two","name":"Two"},{"id":"three","name":"Three"}],"next":"/unexpected"}`
+					} else {
+						t.Errorf("unexpected continuation %s", r.URL)
+					}
+				case "available.example":
+					body = `{"odp_version":"1.0","items":[],"refinements":[{"filter_id":"kind","values":[{"value":true,"count":9,"count_relation":"lower_bound"}]}]}`
+				case "incompatible.example":
+					t.Error("attempted unsupported search")
+				}
+				return response(200, body, nil, service.MediaType), nil
+			})}})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := agent.FederatedSearchRequest{MaxOfferingsPerService: 2, Offerings: agent.OfferingSearchOptions{Query: "gpu", Refinements: []string{"kind"}}}
+	results, err := collect(client.SearchOfferingResultsAcrossServices(t.Context(), request))
+	if err != nil || len(results) != 4 {
+		t.Fatalf("results %v, err %v", results, err)
+	}
+	for i, want := range []struct {
+		origin   string
+		value    any
+		count    int
+		relation string
+	}{
+		{"https://red.example", "red", 17, ""}, {"https://available.example", true, 9, "lower_bound"},
+	} {
+		result := results[i]
+		if result.Err != nil || result.Service.ServiceOrigin != want.origin || len(result.Refinements) != 1 || result.Refinements[0].FilterID != "kind" || len(result.Refinements[0].Values) != 1 {
+			t.Fatalf("result %d: %+v", i, result)
+		}
+		bucket := result.Refinements[0].Values[0]
+		if bucket.Value != want.value || bucket.Count != want.count || bucket.CountRelation != want.relation {
+			t.Fatalf("bucket %+v", bucket)
+		}
+	}
+	if len(results[0].Offerings) != 2 || results[0].Offerings[1].ID != "two" || len(results[1].Offerings) != 0 {
+		t.Fatalf("offerings %+v", results)
+	}
+	if results[2].Service.ServiceOrigin != "https://empty.example" || results[2].Err != nil || len(results[2].Offerings)+len(results[2].Refinements) != 0 {
+		t.Fatalf("empty %+v", results[2])
+	}
+	if results[3].Service.ServiceOrigin != "https://incompatible.example" || !errors.Is(results[3].Err, agent.ErrUnsupportedOperation) {
+		t.Fatalf("issue %+v", results[3])
+	}
+	events, err := collect(client.SearchOfferingsAcrossServices(t.Context(), request))
+	if err != nil || len(events) != 3 || events[0].Type != agent.DiscoveryOffering || events[1].Type != agent.DiscoveryOffering || events[2].Type != agent.DiscoveryIssue || events[2].Service.ServiceOrigin != results[3].Service.ServiceOrigin {
+		t.Fatalf("events %v, err %v", events, err)
+	}
+}
+
+func TestAggregateResponseLimits(t *testing.T) {
+	oversized := strings.Repeat("x", 524_289)
+	client := stubService(t, func(*http.Request) string { return oversized })
+	if _, err := client.GetOfferingDetails(t.Context(), "gpu"); !errors.Is(err, agent.ErrResponseLimitExceeded) {
+		t.Fatalf("details: %v", err)
+	}
+	if _, err := client.ResolveAction(t.Context(), "gpu", "buy"); !errors.Is(err, agent.ErrResponseLimitExceeded) {
+		t.Fatalf("action: %v", err)
+	}
+	discovery, err := agent.New(agent.AgentOptions{Directory: oneServiceDirectory(t), ServiceClient: func(context.Context, directory.Service) (*agent.ServiceClient, error) { return client, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := agent.FederatedSearchRequest{Offerings: agent.OfferingSearchOptions{Query: "gpu"}}
+	results, err := collect(discovery.SearchOfferingResultsAcrossServices(t.Context(), req))
+	if err != nil || len(results) != 1 || !errors.Is(results[0].Err, agent.ErrResponseLimitExceeded) {
+		t.Fatalf("results %v, error %v", results, err)
+	}
+	events, err := collect(discovery.SearchOfferingsAcrossServices(t.Context(), req))
+	if err != nil || len(events) != 1 || !errors.Is(events[0].Err, agent.ErrResponseLimitExceeded) {
+		t.Fatalf("events %v, error %v", events, err)
+	}
+	discovery, err = agent.New(agent.AgentOptions{DirectoryHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, oversized, nil, "application/json"), nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(discovery.SearchOfferingResultsAcrossServices(t.Context(), req)); !errors.Is(err, directory.ErrResponseLimitExceeded) {
+		t.Fatalf("directory: %v", err)
+	}
+}

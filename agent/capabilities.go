@@ -99,7 +99,7 @@ func (client *ServiceClient) addFilters(ctx context.Context, result *SearchCapab
 	if source.Linked != nil {
 		loaded, err := client.loadFilterPages(ctx, source.Linked.Href, maximumFilters-len(result.Filters))
 		if err != nil {
-			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindFilters, Message: err.Error(), Scope: scope})
+			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindFilters, Err: err, Message: err.Error(), Scope: scope})
 			return
 		}
 		values = loaded
@@ -146,7 +146,7 @@ func (client *ServiceClient) addSorts(ctx context.Context, result *SearchCapabil
 	if source.Linked != nil {
 		loaded, err := client.loadSortPages(ctx, source.Linked.Href, maximumSorts-len(target))
 		if err != nil {
-			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindSorts, Message: err.Error(), Scope: scope})
+			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindSorts, Err: err, Message: err.Error(), Scope: scope})
 			return
 		}
 		values = loaded

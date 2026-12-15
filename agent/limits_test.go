@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +55,7 @@ func TestCatalogResponsesAreHeldToTheirNestingDepthLimit(t *testing.T) {
 			failure = err
 			return err == nil
 		})
-		if failure == nil || !strings.Contains(failure.Error(), "nesting-depth") {
+		if !errors.Is(failure, ErrResponseLimitExceeded) {
 			t.Errorf("%s error = %v", name, failure)
 		}
 	}
@@ -66,15 +67,13 @@ func TestCatalogResponsesAreHeldToTheirNestingDepthLimit(t *testing.T) {
 		collectionFailure = err
 		return err == nil
 	})
-	if collectionFailure == nil || !strings.Contains(collectionFailure.Error(), "nesting-depth") {
+	if !errors.Is(collectionFailure, ErrResponseLimitExceeded) {
 		t.Errorf("list-collections error = %v", collectionFailure)
 	}
-	if _, err := client.GetOffering(t.Context(), "gpu", odp.RepresentationFull); err == nil ||
-		!strings.Contains(err.Error(), "nesting-depth") {
+	if _, err := client.GetOffering(t.Context(), "gpu", odp.RepresentationFull); !errors.Is(err, ErrResponseLimitExceeded) {
 		t.Errorf("get-offering error = %v", err)
 	}
-	if _, err := client.GetCollection(t.Context(), "compute", odp.RepresentationFull); err == nil ||
-		!strings.Contains(err.Error(), "nesting-depth") {
+	if _, err := client.GetCollection(t.Context(), "compute", odp.RepresentationFull); !errors.Is(err, ErrResponseLimitExceeded) {
 		t.Errorf("get-collection error = %v", err)
 	}
 }
@@ -99,7 +98,7 @@ func TestContinuationResponsesAreHeldToTheSameLimits(t *testing.T) {
 		offeringFailure = err
 		return err == nil
 	})
-	if offeringFailure == nil || !strings.Contains(offeringFailure.Error(), "nesting-depth") {
+	if !errors.Is(offeringFailure, ErrResponseLimitExceeded) {
 		t.Errorf("offering continuation error = %v", offeringFailure)
 	}
 	var collectionFailure error
@@ -107,7 +106,7 @@ func TestContinuationResponsesAreHeldToTheSameLimits(t *testing.T) {
 		collectionFailure = err
 		return err == nil
 	})
-	if collectionFailure == nil || !strings.Contains(collectionFailure.Error(), "nesting-depth") {
+	if !errors.Is(collectionFailure, ErrResponseLimitExceeded) {
 		t.Errorf("collection continuation error = %v", collectionFailure)
 	}
 }

@@ -27,13 +27,13 @@ func (client *ServiceClient) GetOfferingDetails(ctx context.Context, id string) 
 	reference, err := resolveHTTPSReference(offering.Schema.URL, client.serviceOrigin)
 	if err != nil {
 		details.Offering.Attributes = nil
-		details.Issues = append(details.Issues, OfferingIssue{Message: err.Error(), Scope: OfferingIssueAttributeSchema})
+		details.Issues = append(details.Issues, OfferingIssue{Err: err, Message: err.Error(), Scope: OfferingIssueAttributeSchema})
 		return details, nil
 	}
 	schema, validator, err := client.resolveSchema(ctx, CacheAttributeSchema, reference)
 	if err != nil {
 		details.Offering.Attributes = nil
-		details.Issues = append(details.Issues, OfferingIssue{Message: err.Error(), Scope: OfferingIssueAttributeSchema})
+		details.Issues = append(details.Issues, OfferingIssue{Err: err, Message: err.Error(), Scope: OfferingIssueAttributeSchema})
 		return details, nil
 	}
 	details.AttributeSchema = schema
@@ -105,7 +105,7 @@ func normalizeActions(actions []odp.Action, serviceOrigin, serviceOpenAPIURL str
 		if action.HTTP != nil {
 			target, err := resolveHTTPReference(action.HTTP.Href, serviceOrigin)
 			if err != nil {
-				issues = append(issues, OfferingIssue{ActionID: action.ID, Message: err.Error(), Scope: OfferingIssueAction})
+				issues = append(issues, OfferingIssue{ActionID: action.ID, Err: err, Message: err.Error(), Scope: OfferingIssueAction})
 				continue
 			}
 			discovered.HTTP = &DiscoveredHTTPAction{Method: action.HTTP.Method, Request: action.HTTP.Request, ResponseContentTypes: append([]string(nil), action.HTTP.ResponseContentTypes...), URL: target}
@@ -120,7 +120,7 @@ func normalizeActions(actions []odp.Action, serviceOrigin, serviceOpenAPIURL str
 			}
 			target, err := resolveHTTPSReference(openAPIURL, serviceOrigin)
 			if err != nil {
-				issues = append(issues, OfferingIssue{ActionID: action.ID, Message: err.Error(), Scope: OfferingIssueAction})
+				issues = append(issues, OfferingIssue{ActionID: action.ID, Err: err, Message: err.Error(), Scope: OfferingIssueAction})
 				continue
 			}
 			discovered.OpenAPI = &DiscoveredOpenAPIAction{OperationID: action.OpenAPI.OperationID, URL: target}

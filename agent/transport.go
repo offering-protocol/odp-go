@@ -39,6 +39,28 @@ type responseData struct {
 	status    int
 }
 
+func (record *CacheRecord) followRedirect(header http.Header, scope CacheScope) bool {
+	if storageForbidden(header, scope) || !supportedVary(header.Values("Vary")) {
+		return false
+	}
+	// Resource fallback lifetimes never extend a redirect.
+	until := expiry(header, scope, 0, time.Now())
+	if record.RedirectExpiresAt.IsZero() || until.Before(record.RedirectExpiresAt) {
+		record.RedirectExpiresAt = until
+	}
+	return true
+}
+
+func (record CacheRecord) matches(method, target, original string) bool {
+	if record.FinalMethod != "" && record.FinalMethod != method {
+		return false
+	}
+	if record.FinalURL == "" {
+		return target == original
+	}
+	return record.FinalURL == target
+}
+
 func request(ctx context.Context, client *http.Client, method, target string, body []byte, acceptLanguage string, maxRedirects int, maximumBytes int64, cache cacheBackend, identity CacheRequest, fallback time.Duration, validate func([]byte) error) (responseData, error) {
 	record, cached, err := cache.get(ctx, identity)
 	if err != nil {
@@ -48,22 +70,20 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 	if cached && record.FinalURL != "" {
 		requestedOrigin, requestedErr := odp.DeriveServiceOrigin(target)
 		finalOrigin, finalErr := odp.DeriveServiceOrigin(record.FinalURL)
-		if requestedErr == nil && finalErr == nil && requestedOrigin == finalOrigin {
-			currentTarget = record.FinalURL
-		} else {
+		if requestedErr != nil || finalErr != nil || requestedOrigin != finalOrigin ||
+			(method == http.MethodPost && record.FinalURL != target && record.FinalMethod == "") {
 			_ = cache.delete(ctx, identity)
 			cached = false
 			record = CacheRecord{}
-		}
-	}
-	if cached && time.Now().Before(record.ExpiresAt) {
-		if validate != nil {
-			if err := validate(record.Body); err != nil {
-				_ = cache.delete(ctx, identity)
-				return responseData{}, err
+		} else if time.Now().Before(record.RedirectExpiresAt) {
+			currentTarget = record.FinalURL
+			if record.FinalMethod == http.MethodGet {
+				method = http.MethodGet
+				body = nil
 			}
+		} else {
+			record.RedirectExpiresAt = time.Time{}
 		}
-		return responseData{body: record.Body, finalURL: currentTarget, freshness: FreshnessFresh, status: record.Status}, nil
 	}
 	current, err := url.Parse(currentTarget)
 	if err != nil {
@@ -74,6 +94,21 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 		return responseData{}, err
 	}
 	for redirects := 0; ; redirects++ {
+		matches := cached && record.matches(method, current.String(), target)
+		if matches && time.Now().Before(record.ExpiresAt) {
+			if validate != nil {
+				if err := validate(record.Body); err != nil {
+					_ = cache.delete(ctx, identity)
+					return responseData{}, err
+				}
+			}
+			if redirects > 0 && time.Now().Before(record.RedirectExpiresAt) {
+				if err := cache.set(ctx, identity, record); err != nil {
+					return responseData{}, err
+				}
+			}
+			return responseData{body: record.Body, finalURL: current.String(), freshness: FreshnessFresh, status: record.Status}, nil
+		}
 		var input io.Reader
 		if body != nil {
 			input = bytes.NewReader(body)
@@ -89,7 +124,8 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 		if body != nil {
 			req.Header.Set("Content-Type", mediaTypeODP)
 		}
-		if cached {
+		canRevalidate := matches && method == http.MethodGet
+		if canRevalidate {
 			if record.ETag != "" {
 				req.Header.Set("If-None-Match", record.ETag)
 			}
@@ -122,6 +158,13 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 				method = http.MethodGet
 				body = nil
 			}
+			if !record.followRedirect(response.Header, identity.Scope) {
+				if err := cache.delete(ctx, identity); err != nil {
+					return responseData{}, err
+				}
+				cache = cacheBackend{}
+				cached = false
+			}
 			current = next
 			continue
 		}
@@ -131,12 +174,15 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 		}
 		result, err := consumeResponse(response, responseLimit)
 		if err != nil {
+			if response.StatusCode >= 400 && errors.Is(err, ErrResponseLimitExceeded) {
+				return responseData{}, fmt.Errorf("%w: %w", responseError(responseData{status: response.StatusCode, header: response.Header}), err)
+			}
 			return responseData{}, err
 		}
 		result.finalURL = current.String()
 		if result.status == http.StatusNotModified {
-			if !cached {
-				return responseData{}, errors.New("ODP response returned 304 without a cached representation")
+			if !canRevalidate {
+				return responseData{}, errors.New("ODP response returned 304 without a cached representation for GET")
 			}
 			// A 304 that echoes a validator names the representation it is confirming. When that is
 			// not the one held, the cached body is a different representation and serving it answers
@@ -203,6 +249,7 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 			if cacheable(method, response.Header, identity.Scope, fallback) {
 				now := time.Now()
 				record = CacheRecord{
+					RedirectExpiresAt: record.RedirectExpiresAt, FinalMethod: method,
 					Body: result.body, ETag: response.Header.Get("ETag"), ExpiresAt: expiry(response.Header, identity.Scope, fallback, now),
 					FinalURL: current.String(), LastModified: response.Header.Get("Last-Modified"), Status: result.status, StoredAt: now,
 				}
