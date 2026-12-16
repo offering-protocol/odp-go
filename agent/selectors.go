@@ -13,7 +13,7 @@ import (
 	odp "github.com/offering-protocol/odp-go"
 )
 
-func (client *ServiceClient) validateSelectors(ctx context.Context, inspection Inspection, search odp.OfferingSearchRequest) error {
+func (client *ServiceClient) validateSelectors(ctx context.Context, inspection Inspection, search odp.OfferingSearchRequest, policy *refinementPolicy) error {
 	if len(search.Filters) == 0 && len(search.Refinements) == 0 && search.Sort == "" {
 		return nil
 	}
@@ -33,6 +33,7 @@ func (client *ServiceClient) validateSelectors(ctx context.Context, inspection I
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	policy.filters = catalog.Filters
 	missingCollection := search.CollectionID != "" && collection == nil
 	partialFilters, partialSorts := missingCollection, missingCollection
 	for _, issue := range catalog.Issues {

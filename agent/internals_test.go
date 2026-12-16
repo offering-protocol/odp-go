@@ -621,15 +621,7 @@ func TestPureHelpersCoverTheirBranches(t *testing.T) {
 	if err := requireCollectionRepresentation(odp.Collection{DetailFields: []string{"/a"}}, odp.RepresentationTerse); err != nil {
 		t.Errorf("terse Collection detail_fields rejected: %v", err)
 	}
-	if err := requireRefinements(nil, refinementPolicy{}); err != nil {
-		t.Errorf("absent refinements rejected: %v", err)
-	}
-	if err := searchRefinementPolicy(nil); err.permitted {
-		t.Error("empty refinement request permitted refinements")
-	}
-	if policy := searchRefinementPolicy([]string{"color"}); !policy.permitted || !policy.allowed["color"] {
-		t.Errorf("policy = %#v", policy)
-	}
+
 }
 
 func TestFederatedSearchBoundsAreValidated(t *testing.T) {

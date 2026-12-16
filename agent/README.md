@@ -207,6 +207,13 @@ typed buckets, counts and count relations for the full search. Keep groups separ
 even when filter identifiers match. If a continuation fails, process the retained Offerings and
 initial groups alongside `result.Err`. Flattened discovery emits these Offerings before the issue.
 
+Use `SearchOfferingPageDetails` for one Service or `SearchOfferingDetailsAcrossServices`
+for grouped discovery. The initial page's `Refinements` and the grouped result's `Details`
+pair each accepted group with its Filter Definition in `Resolved`. Check `Issues` for
+filter-specific rejections, including unresolved definitions. Missing requested groups
+are allowed. Page and grouped searches retain Offerings and omit rejected groups.
+Continuation pages carry no refinement details.
+
 The defaults search at most 10 Services, retain at most 10 terse Offerings from each, and run four
 Service requests concurrently. The directory origin is fixed by the selected production or sandbox
 environment.
