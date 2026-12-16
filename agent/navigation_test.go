@@ -336,24 +336,20 @@ func TestRefinementsAreAcceptedOnlyWhereTheProtocolAllowsThem(t *testing.T) {
 		t.Fatalf("requested refinements rejected: %v", err)
 	}
 
-	unrequested := stubService(t, func(*http.Request) string { return page(group, "") })
-	if _, err := collect(unrequested.SearchOfferings(t.Context(), agent.OfferingSearchOptions{Query: "x"})); err == nil ||
-		!strings.Contains(err.Error(), "not requested") {
-		t.Fatalf("unrequested refinements error = %v", err)
-	}
-
-	// FLT-30: a group for a filter the request did not name.
-	other := stubService(t, func(*http.Request) string { return page(group, "") })
-	if _, err := collect(other.SearchOfferings(t.Context(), agent.OfferingSearchOptions{Query: "x", Refinements: []string{"size"}})); err == nil ||
-		!strings.Contains(err.Error(), "color that was not requested") {
-		t.Fatalf("foreign refinement error = %v", err)
-	}
-
-	// FLT-30: one group per filter.
-	repeated := stubService(t, func(*http.Request) string { return page(group+","+group, "") })
-	if _, err := collect(repeated.SearchOfferings(t.Context(), agent.OfferingSearchOptions{Query: "x", Refinements: []string{"color"}})); err == nil ||
-		!strings.Contains(err.Error(), "more than once") {
-		t.Fatalf("repeated refinement error = %v", err)
+	for _, tc := range []struct {
+		groups    string
+		requested []string
+		kind      agent.RefinementIssueKind
+	}{
+		{group, nil, agent.RefinementIssueUnrequestedGroup},
+		{group, []string{"size"}, agent.RefinementIssueUnrequestedGroup},
+		{group + "," + group, []string{"color"}, agent.RefinementIssueDuplicateGroup},
+	} {
+		client := stubService(t, func(*http.Request) string { return page(tc.groups, "") })
+		result, err := first(client.SearchOfferingPageDetails(t.Context(), agent.OfferingSearchOptions{Query: "x", Refinements: tc.requested}))
+		if err != nil || len(result.Page.Items) != 1 || len(result.Page.Refinements) != 0 || len(result.Refinements.Issues) != 1 || result.Refinements.Issues[0] != (agent.RefinementIssue{FilterID: "color", Kind: tc.kind}) {
+			t.Fatalf("unexpected result %+v, %v", result, err)
+		}
 	}
 
 	// OFR-15: never on a continuation, whether reached by traversal or resumed directly.

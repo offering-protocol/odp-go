@@ -25,22 +25,10 @@ const (
 	maximumTraversalPages = 10_000
 )
 
-// refinementPolicy states whether a response may carry refinements at all, and which filters the
-// request asked to refine on. Only the initial response of a search that asked for them may.
 type refinementPolicy struct {
-	allowed   map[string]bool
-	permitted bool
-}
-
-func searchRefinementPolicy(requested []string) refinementPolicy {
-	if len(requested) == 0 {
-		return refinementPolicy{}
-	}
-	allowed := make(map[string]bool, len(requested))
-	for _, id := range requested {
-		allowed[id] = true
-	}
-	return refinementPolicy{allowed: allowed, permitted: true}
+	initial   bool
+	requested []string
+	filters   map[string]odp.FilterDefinition
 }
 
 type ServiceClient struct {
@@ -248,13 +236,18 @@ func (client *ServiceClient) SearchOfferings(ctx context.Context, options Offeri
 }
 
 func (client *ServiceClient) SearchOfferingPages(ctx context.Context, options OfferingSearchOptions) iter.Seq2[odp.OfferingPage[odp.Offering], error] {
+	return rawPages(client.SearchOfferingPageDetails(ctx, options))
+}
+
+// SearchOfferingPageDetails resolves initial refinement groups without discarding Offerings.
+func (client *ServiceClient) SearchOfferingPageDetails(ctx context.Context, options OfferingSearchOptions) iter.Seq2[OfferingSearchDetails, error] {
 	list := ListOptions{Limit: options.Limit, MaxItems: options.MaxItems, MaxPages: options.MaxPages, Representation: options.Representation}
 	body := odp.OfferingSearchRequest{
 		CollectionID: options.CollectionID, Filters: options.Filters, IncludeDescendants: options.IncludeDescendants,
 		Limit: requestLimit(options.Limit, client.initialPageSize), ODPVersion: odp.Version, Query: options.Query,
 		Refinements: options.Refinements, Sort: options.Sort,
 	}
-	return client.offeringPages(ctx, odp.OperationSearchOfferings, "", list, &body)
+	return client.offeringDetails(ctx, odp.OperationSearchOfferings, "", list, &body)
 }
 
 func (client *ServiceClient) ContinueListOfferings(ctx context.Context, next string, options ContinuationOptions) iter.Seq2[odp.Offering, error] {
@@ -440,7 +433,7 @@ func (client *ServiceClient) collectionPages(ctx context.Context, operation odp.
 			yield(odp.Page[odp.Collection]{}, err)
 			return
 		}
-		initial, err := client.initialRequest(ctx, operation, id, options, searchBody(search), refinementPolicy{})
+		initial, err := client.initialRequest(ctx, operation, id, options, searchBody(search), &refinementPolicy{})
 		if err != nil {
 			yield(odp.Page[odp.Collection]{}, err)
 			return
@@ -599,27 +592,42 @@ func (client *ServiceClient) continueOfferingPages(ctx context.Context, next str
 }
 
 func (client *ServiceClient) offeringPages(ctx context.Context, operation odp.Operation, id string, options ListOptions, search *odp.OfferingSearchRequest) iter.Seq2[odp.OfferingPage[odp.Offering], error] {
+	return rawPages(client.offeringDetails(ctx, operation, id, options, search))
+}
+
+func rawPages(pages iter.Seq2[OfferingSearchDetails, error]) iter.Seq2[odp.OfferingPage[odp.Offering], error] {
 	return func(yield func(odp.OfferingPage[odp.Offering], error) bool) {
+		for details, err := range pages {
+			if !yield(details.Page, err) {
+				return
+			}
+		}
+	}
+}
+
+func (client *ServiceClient) offeringDetails(ctx context.Context, operation odp.Operation, id string, options ListOptions, search *odp.OfferingSearchRequest) iter.Seq2[OfferingSearchDetails, error] {
+	return func(yield func(OfferingSearchDetails, error) bool) {
 		ctx := readretry.Operation(ctx)
 		if err := validateListOptions(options); err != nil {
-			yield(odp.OfferingPage[odp.Offering]{}, err)
+			yield(OfferingSearchDetails{}, err)
 			return
 		}
 		policy := refinementPolicy{}
 		if search != nil {
-			policy = searchRefinementPolicy(search.Refinements)
+			policy = refinementPolicy{initial: true, requested: search.Refinements}
 		}
-		initial, err := client.initialRequest(ctx, operation, id, options, searchBody(search), policy)
+		initial, err := client.initialRequest(ctx, operation, id, options, searchBody(search), &policy)
 		if err != nil {
-			yield(odp.OfferingPage[odp.Offering]{}, err)
+			yield(OfferingSearchDetails{}, err)
 			return
 		}
 		representation := defaultRepresentation(options.Representation, odp.RepresentationTerse)
 		page, err := parseOfferingPage(initial, operation == odp.OperationSearchOfferings, representation, policy)
 		if err != nil {
-			yield(odp.OfferingPage[odp.Offering]{}, err)
+			yield(OfferingSearchDetails{}, err)
 			return
 		}
+		details := policy.resolve(&page, initial)
 		pages := options.MaxPages
 		if pages == 0 {
 			pages = maximumTraversalPages
@@ -640,12 +648,13 @@ func (client *ServiceClient) offeringPages(ctx context.Context, operation odp.Op
 		}
 		for current, err := range iterateOfferingPages(ctx, page, operation == odp.OperationSearchOfferings, representation, pages, "", load) {
 			if err != nil {
-				yield(odp.OfferingPage[odp.Offering]{}, err)
+				yield(OfferingSearchDetails{}, err)
 				return
 			}
-			if !yield(current, nil) {
+			if !yield(OfferingSearchDetails{Page: current, Refinements: details}, nil) {
 				return
 			}
+			details = RefinementDetails{}
 		}
 	}
 }
@@ -660,7 +669,7 @@ func searchBody[Request any](request *Request) any {
 	return request
 }
 
-func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.Operation, id string, options ListOptions, body any, policy refinementPolicy) ([]byte, error) {
+func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.Operation, id string, options ListOptions, body any, policy *refinementPolicy) ([]byte, error) {
 	inspection, err := client.Inspect(ctx)
 	if err != nil {
 		return nil, err
@@ -697,7 +706,7 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 			if err != nil {
 				return nil, err
 			}
-			if err := client.validateSelectors(ctx, inspection, search); err != nil {
+			if err := client.validateSelectors(ctx, inspection, search, policy); err != nil {
 				return nil, err
 			}
 		}
@@ -729,7 +738,7 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 			_, err := parseCollectionPage(data, defaultRepresentation(options.Representation, odp.RepresentationTerse))
 			return err
 		}
-		_, err := parseOfferingPage(data, operation == odp.OperationSearchOfferings, defaultRepresentation(options.Representation, odp.RepresentationTerse), policy)
+		_, err := parseOfferingPage(data, operation == odp.OperationSearchOfferings, defaultRepresentation(options.Representation, odp.RepresentationTerse), *policy)
 		return err
 	}
 	result, err := client.requestCatalog(ctx, resource, method, target.String(), encoded, maximumResourceBytes, fallback, validate)
@@ -806,8 +815,8 @@ func validateOfferingPage(page odp.OfferingPage[odp.Offering], representation od
 	if len(page.Items) > 100 {
 		return odp.OfferingPage[odp.Offering]{}, errors.New("ODP page cannot contain more than 100 items")
 	}
-	if err := requireRefinements(page.Refinements, policy); err != nil {
-		return odp.OfferingPage[odp.Offering]{}, err
+	if len(page.Refinements) > 0 && !policy.initial {
+		return odp.OfferingPage[odp.Offering]{}, errors.New("ODP Offering search returned refinements that were not requested")
 	}
 	for _, item := range page.Items {
 		// VER-03: a nested item inherits the version of its containing document and cannot restate
@@ -834,26 +843,6 @@ func validateOfferingPage(page odp.OfferingPage[odp.Offering], representation od
 
 // OFR-14, OFR-15 and FLT-30: refinements appear only on the initial response of a search that
 // asked for them, name only filters that were asked for, and name each of those at most once.
-func requireRefinements(groups []odp.RefinementGroup, policy refinementPolicy) error {
-	if len(groups) == 0 {
-		return nil
-	}
-	if !policy.permitted {
-		return errors.New("ODP Offering search returned refinements that were not requested")
-	}
-	returned := map[string]bool{}
-	for _, group := range groups {
-		if !policy.allowed[group.FilterID] {
-			return fmt.Errorf("ODP Offering search returned refinement %s that was not requested", group.FilterID)
-		}
-		if returned[group.FilterID] {
-			return fmt.Errorf("ODP Offering search returned refinement %s more than once", group.FilterID)
-		}
-		returned[group.FilterID] = true
-	}
-	return nil
-}
-
 func requireOfferingRepresentation(offering odp.Offering, representation odp.Representation) error {
 	if representation == odp.RepresentationTerse && len(offering.Actions) != 0 {
 		return errors.New("ODP Terse Offering cannot contain Actions")

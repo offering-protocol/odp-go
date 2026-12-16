@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	odp "github.com/offering-protocol/odp-go"
 	"github.com/offering-protocol/odp-go/agent"
 	"github.com/offering-protocol/odp-go/directory"
 	"github.com/offering-protocol/odp-go/service"
@@ -203,7 +204,11 @@ func TestFederatedRefinementsStayWithTheirService(t *testing.T) {
 					}
 					document := documentJSON(ops...)
 					if r.URL.Host != "incompatible.example" {
-						document = withCapabilities(document, refinableFilters("kind"))
+						caps := refinableFilters("kind")
+						if r.URL.Host == "available.example" {
+							caps.Filters.Inline[0].Type = odp.FilterBoolean
+						}
+						document = withCapabilities(document, caps)
 					}
 					return response(200, document, nil, service.MediaType), nil
 				}
