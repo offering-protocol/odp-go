@@ -263,7 +263,7 @@ func stubService(t *testing.T, catalog func(*http.Request) string) *agent.Servic
 	operations := []string{"get-collection", "get-offering", "list-collection-offerings", "list-collections", "list-offerings", "search-collections", "search-offerings"}
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path == "/.well-known/odp" {
-			return response(http.StatusOK, documentJSON(operations...), nil, service.MediaType), nil
+			return response(http.StatusOK, withCapabilities(documentJSON(operations...), refinableFilters("color", "size")), nil, service.MediaType), nil
 		}
 		return response(http.StatusOK, catalog(request), nil, service.MediaType), nil
 	})

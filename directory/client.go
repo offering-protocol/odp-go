@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 const (
@@ -101,6 +103,7 @@ func (client *Client) Suggest(ctx context.Context, request SuggestionRequest) ([
 }
 
 func (client *Client) suggest(ctx context.Context, resource string, request SuggestionRequest) ([]string, error) {
+	ctx = readretry.Operation(ctx)
 	prefix, err := requireText(request.Prefix, "prefix", 1, 128)
 	if err != nil {
 		return nil, err
@@ -155,6 +158,7 @@ func pageBudget(requested int) (int, error) {
 // traverse walks the continuation chain, yielding each page until the caller stops, the directory
 // stops offering one, or a budget runs out.
 func traverse[Item any](client *Client, ctx context.Context, start *url.URL, method string, body []byte, maxPages int, parse func([]byte) (SearchResponse[Item], error), yield func(SearchResponse[Item], error) bool) {
+	ctx = readretry.Operation(ctx)
 	current := start
 	requestBody := body
 	visited := map[string]struct{}{}
@@ -202,7 +206,7 @@ func traverse[Item any](client *Client, ctx context.Context, start *url.URL, met
 
 func (client *Client) requestJSON(ctx context.Context, method string, target *url.URL, body []byte) ([]byte, error) {
 	current := target
-	for redirects := 0; ; redirects++ {
+	for redirects := 0; ; {
 		var requestBody io.Reader
 		if body != nil {
 			requestBody = bytes.NewReader(body)
@@ -220,7 +224,17 @@ func (client *Client) requestJSON(ctx context.Context, method string, target *ur
 			return nil, err
 		}
 		if !redirectStatus(response.StatusCode) {
-			return client.consumeResponse(response)
+			data, err := client.consumeResponse(response)
+			if err != nil {
+				retry, waitErr := readretry.Wait(ctx, response.StatusCode, response.Header)
+				if waitErr != nil {
+					return nil, waitErr
+				}
+				if retry {
+					continue
+				}
+			}
+			return data, err
 		}
 		_ = response.Body.Close()
 		if redirects == maximumRedirects {
@@ -241,6 +255,7 @@ func (client *Client) requestJSON(ctx context.Context, method string, target *ur
 			method = http.MethodGet
 			body = nil
 		}
+		redirects++
 		current = next
 	}
 }

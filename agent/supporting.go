@@ -15,6 +15,7 @@ import (
 
 	odp "github.com/offering-protocol/odp-go"
 	"github.com/offering-protocol/odp-go/internal/jsonvalue"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 func (client *ServiceClient) supportingIdentity(target string, resource CacheResource, accept string, fallback time.Duration) CacheRequest {
@@ -52,7 +53,7 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 		}
 	}
 	allowStorage := true
-	for redirects := 0; ; redirects++ {
+	for redirects := 0; ; {
 		matches := cached && record.matches(http.MethodGet, current.String(), target)
 		if matches && time.Now().Before(record.ExpiresAt) {
 			document, decodeErr := decodeSupportingJSON(record.Body)
@@ -106,6 +107,7 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 				allowStorage = false
 				cached = false
 			}
+			redirects++
 			current = next
 			continue
 		}
@@ -155,6 +157,13 @@ func (client *ServiceClient) supportingJSON(ctx context.Context, target string, 
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			_ = response.Body.Close()
+			retry, err := readretry.Wait(ctx, response.StatusCode, response.Header)
+			if err != nil {
+				return nil, err
+			}
+			if retry {
+				continue
+			}
 			return nil, responseError(responseData{status: response.StatusCode, header: response.Header})
 		}
 		mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))

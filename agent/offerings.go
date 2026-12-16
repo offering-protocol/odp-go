@@ -8,9 +8,11 @@ import (
 	"net/url"
 
 	odp "github.com/offering-protocol/odp-go"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 func (client *ServiceClient) GetOfferingDetails(ctx context.Context, id string) (OfferingDetails, error) {
+	ctx = readretry.Operation(ctx)
 	offering, inspection, err := client.getOffering(ctx, id, odp.RepresentationFull)
 	if err != nil {
 		return OfferingDetails{}, err
@@ -52,6 +54,7 @@ func (client *ServiceClient) GetOfferingDetails(ctx context.Context, id string) 
 }
 
 func (client *ServiceClient) ResolveAction(ctx context.Context, offeringID, actionID string) (ResolvedAction, error) {
+	ctx = readretry.Operation(ctx)
 	details, err := client.GetOfferingDetails(ctx, offeringID)
 	if err != nil {
 		return ResolvedAction{}, err

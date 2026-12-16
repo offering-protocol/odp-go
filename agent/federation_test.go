@@ -201,7 +201,11 @@ func TestFederatedRefinementsStayWithTheirService(t *testing.T) {
 					if r.URL.Host != "incompatible.example" {
 						ops = append(ops, "search-offerings")
 					}
-					return response(200, documentJSON(ops...), nil, service.MediaType), nil
+					document := documentJSON(ops...)
+					if r.URL.Host != "incompatible.example" {
+						document = withCapabilities(document, refinableFilters("kind"))
+					}
+					return response(200, document, nil, service.MediaType), nil
 				}
 				body := `{"odp_version":"1.0","items":[]}`
 				switch r.URL.Host {
@@ -321,7 +325,7 @@ func checkPartialPages(t *testing.T, mode, scenario string, flat bool) {
 		ServiceClient: func(_ context.Context, found directory.Service) (*agent.ServiceClient, error) {
 			return agent.NewServiceClient(agent.ServiceClientOptions{ServiceURL: found.ServiceOrigin, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == "/.well-known/odp" {
-					return response(200, documentJSON("get-offering", "list-offerings", "search-offerings", "list-collections", "list-collection-offerings"), nil, service.MediaType), nil
+					return response(200, withCapabilities(documentJSON("get-offering", "list-offerings", "search-offerings", "list-collections", "list-collection-offerings"), refinableFilters("kind")), nil, service.MediaType), nil
 				}
 				if r.URL.Host == "other.example" {
 					return response(200, `{"odp_version":"1.0","items":[{"id":"other","name":"Other"}]}`, nil, service.MediaType), nil

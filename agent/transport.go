@@ -16,6 +16,7 @@ import (
 
 	odp "github.com/offering-protocol/odp-go"
 	"github.com/offering-protocol/odp-go/internal/jsonvalue"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 const (
@@ -93,7 +94,7 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 	if err != nil {
 		return responseData{}, err
 	}
-	for redirects := 0; ; redirects++ {
+	for redirects := 0; ; {
 		matches := cached && record.matches(method, current.String(), target)
 		if matches && time.Now().Before(record.ExpiresAt) {
 			if validate != nil {
@@ -165,6 +166,7 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 				cache = cacheBackend{}
 				cached = false
 			}
+			redirects++
 			current = next
 			continue
 		}
@@ -238,6 +240,13 @@ func request(ctx context.Context, client *http.Client, method, target string, bo
 			return responseData{body: record.Body, finalURL: record.FinalURL, freshness: FreshnessRevalidated, status: record.Status}, nil
 		}
 		if result.status < 200 || result.status > 299 {
+			retry, err := readretry.Wait(ctx, result.status, result.header)
+			if err != nil {
+				return responseData{}, err
+			}
+			if retry {
+				continue
+			}
 			return responseData{}, responseError(result)
 		}
 		if validate != nil {

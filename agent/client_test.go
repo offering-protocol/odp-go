@@ -532,6 +532,8 @@ func TestServiceClientResumesValidatedOfferingContinuation(t *testing.T) {
 
 func newSearchService(t *testing.T, search func(context.Context, *odp.OfferingSearchRequest, service.CatalogRequest) (odp.OfferingPage[odp.Offering], error)) *service.Service {
 	t.Helper()
+	document := serviceDocument()
+	document.SearchCapabilities = refinableFilters("region")
 	runtime, err := service.New(service.Options{
 		Catalog: service.Catalog{
 			GetOffering: func(context.Context, string, service.CatalogRequest) (*odp.Offering, error) { return nil, nil },
@@ -540,7 +542,7 @@ func newSearchService(t *testing.T, search func(context.Context, *odp.OfferingSe
 			},
 			SearchOfferings: search,
 		},
-		Document: serviceDocument(),
+		Document: document,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -594,4 +596,20 @@ func first[Value any](sequence func(func(Value, error) bool)) (Value, error) {
 		return false
 	})
 	return value, result
+}
+
+func refinableFilters(ids ...string) *odp.SearchCapabilities {
+	filters := &odp.FilterCapabilitySource{}
+	for _, id := range ids {
+		filters.Inline = append(filters.Inline, odp.FilterDefinition{ID: id, Description: id, Title: id, Type: odp.FilterString, Operators: []odp.FilterOperator{odp.OperatorEqual}, Refinable: true})
+	}
+	return &odp.SearchCapabilities{Filters: filters}
+}
+
+func withCapabilities(document string, capabilities *odp.SearchCapabilities) string {
+	data, err := json.Marshal(capabilities)
+	if err != nil {
+		panic(err)
+	}
+	return strings.TrimSuffix(document, "}") + `,"search_capabilities":` + string(data) + "}"
 }

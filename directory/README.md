@@ -248,6 +248,10 @@ returns non-success responses as `*directory.RequestError` with the status and r
 `RequestError.Retryable` marks the 429 and 5xx statuses worth retrying, and `Message` quotes only a
 structured field of a JSON error document, stripped of control characters and clamped in length.
 
+Automatic retries apply only to 429 and 503 and share a [read retry budget](../agent/README.md#read-retries)
+across pages. Pass `odp.WithoutReadRetries(ctx)` to disable them or `context.WithTimeout` to set
+a shorter deadline.
+
 Directory results filter unrecognized enrollment, payment, and trust descriptors while preserving
 recognized, validated protocol capabilities.
 
