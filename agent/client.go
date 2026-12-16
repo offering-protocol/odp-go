@@ -13,6 +13,7 @@ import (
 
 	odp "github.com/offering-protocol/odp-go"
 	"github.com/offering-protocol/odp-go/internal/jsonvalue"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 const (
@@ -133,6 +134,7 @@ func NewServiceClient(options ServiceClientOptions) (*ServiceClient, error) {
 }
 
 func (client *ServiceClient) Inspect(ctx context.Context) (Inspection, error) {
+	ctx = readretry.Operation(ctx)
 	select {
 	case client.inspectionGate <- struct{}{}:
 		defer func() { <-client.inspectionGate }()
@@ -204,6 +206,7 @@ func (client *ServiceClient) ContinueSearchCollectionPages(ctx context.Context, 
 }
 
 func (client *ServiceClient) GetCollection(ctx context.Context, id string, representation odp.Representation) (odp.Collection, error) {
+	ctx = readretry.Operation(ctx)
 	data, err := client.get(ctx, odp.OperationGetCollection, id, representation, client.fallbacks.Collection)
 	if err != nil {
 		return odp.Collection{}, err
@@ -276,6 +279,7 @@ func (client *ServiceClient) GetOffering(ctx context.Context, id string, represe
 }
 
 func (client *ServiceClient) getOffering(ctx context.Context, id string, representation odp.Representation) (odp.Offering, Inspection, error) {
+	ctx = readretry.Operation(ctx)
 	inspection, err := client.Inspect(ctx)
 	if err != nil {
 		return odp.Offering{}, Inspection{}, err
@@ -397,6 +401,7 @@ func (client *ServiceClient) continueCollectionItems(ctx context.Context, next s
 
 func (client *ServiceClient) continueCollectionPages(ctx context.Context, next string, options ContinuationOptions, search bool) iter.Seq2[odp.Page[odp.Collection], error] {
 	return func(yield func(odp.Page[odp.Collection], error) bool) {
+		ctx := readretry.Operation(ctx)
 		list := ListOptions{MaxItems: options.MaxItems, MaxPages: options.MaxPages, Representation: options.Representation}
 		if err := validateListOptions(list); err != nil {
 			yield(odp.Page[odp.Collection]{}, err)
@@ -430,6 +435,7 @@ func (client *ServiceClient) continueCollectionPages(ctx context.Context, next s
 
 func (client *ServiceClient) collectionPages(ctx context.Context, operation odp.Operation, id string, options ListOptions, search *odp.CollectionSearchRequest) iter.Seq2[odp.Page[odp.Collection], error] {
 	return func(yield func(odp.Page[odp.Collection], error) bool) {
+		ctx := readretry.Operation(ctx)
 		if err := validateListOptions(options); err != nil {
 			yield(odp.Page[odp.Collection]{}, err)
 			return
@@ -545,6 +551,7 @@ func (client *ServiceClient) continueOfferingItems(ctx context.Context, next str
 
 func (client *ServiceClient) continueOfferingPages(ctx context.Context, next string, options ContinuationOptions, search bool) iter.Seq2[odp.OfferingPage[odp.Offering], error] {
 	return func(yield func(odp.OfferingPage[odp.Offering], error) bool) {
+		ctx := readretry.Operation(ctx)
 		list := ListOptions{MaxItems: options.MaxItems, MaxPages: options.MaxPages, Representation: options.Representation}
 		if err := validateListOptions(list); err != nil {
 			yield(odp.OfferingPage[odp.Offering]{}, err)
@@ -593,6 +600,7 @@ func (client *ServiceClient) continueOfferingPages(ctx context.Context, next str
 
 func (client *ServiceClient) offeringPages(ctx context.Context, operation odp.Operation, id string, options ListOptions, search *odp.OfferingSearchRequest) iter.Seq2[odp.OfferingPage[odp.Offering], error] {
 	return func(yield func(odp.OfferingPage[odp.Offering], error) bool) {
+		ctx := readretry.Operation(ctx)
 		if err := validateListOptions(options); err != nil {
 			yield(odp.OfferingPage[odp.Offering]{}, err)
 			return
@@ -685,7 +693,11 @@ func (client *ServiceClient) initialRequest(ctx context.Context, operation odp.O
 				return nil, err
 			}
 		case odp.OperationSearchOfferings:
-			if _, err := odp.ParseOfferingSearchRequest(encoded); err != nil {
+			search, err := odp.ParseOfferingSearchRequest(encoded)
+			if err != nil {
+				return nil, err
+			}
+			if err := client.validateSelectors(ctx, inspection, search); err != nil {
 				return nil, err
 			}
 		}

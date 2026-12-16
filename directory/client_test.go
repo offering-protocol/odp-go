@@ -246,7 +246,7 @@ func TestRequestErrorPreservesResponseDetails(t *testing.T) {
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return response(http.StatusServiceUnavailable, `{"title":"Unavailable","detail":"try again shortly"}`, headers), nil
 	})
-	_, err := first(client(t, transport, directory.Production).SearchServices(t.Context(), directory.SearchRequest{}, directory.IterationOptions{}).Responses)
+	_, err := first(client(t, transport, directory.Production).SearchServices(odp.WithoutReadRetries(t.Context()), directory.SearchRequest{}, directory.IterationOptions{}).Responses)
 	var requestError *directory.RequestError
 	if !errors.As(err, &requestError) {
 		t.Fatalf("error = %v", err)
@@ -385,4 +385,32 @@ func first[Value any](sequence func(func(Value, error) bool)) (Value, error) {
 		return false
 	})
 	return value, result
+}
+
+func TestDirectoryRetriesSharePageBudget(t *testing.T) {
+	var posts, gets, items int
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Method == "POST" {
+			posts++
+			if posts == 2 {
+				return response(200, `{"items":[`+serviceResult+`],"next":"/next"}`, nil), nil
+			}
+		} else {
+			gets++
+		}
+		return response(429, "", http.Header{"Retry-After": {"0"}}), nil
+	})
+	var failure *directory.RequestError
+	for _, err := range client(t, transport, directory.Production).SearchServices(t.Context(), directory.SearchRequest{}, directory.IterationOptions{}).Items {
+		if err != nil {
+			if !errors.As(err, &failure) {
+				t.Fatal(err)
+			}
+			break
+		}
+		items++
+	}
+	if failure == nil || failure.Status != 429 || items != 1 || posts != 2 || gets != 3 {
+		t.Fatalf("error=%v items=%d posts=%d gets=%d", failure, items, posts, gets)
+	}
 }

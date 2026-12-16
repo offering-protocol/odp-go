@@ -10,6 +10,7 @@ import (
 
 	odp "github.com/offering-protocol/odp-go"
 	"github.com/offering-protocol/odp-go/internal/jsonvalue"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 const (
@@ -19,6 +20,7 @@ const (
 )
 
 func (client *ServiceClient) GetCollectionSearchCapabilities(ctx context.Context, id string) (SearchCapabilityCatalog, error) {
+	ctx = readretry.Operation(ctx)
 	collection, err := client.GetCollection(ctx, id, odp.RepresentationFull)
 	if err != nil {
 		return SearchCapabilityCatalog{}, err
@@ -27,6 +29,7 @@ func (client *ServiceClient) GetCollectionSearchCapabilities(ctx context.Context
 }
 
 func (client *ServiceClient) GetOfferingSearchCapabilities(ctx context.Context, collectionID string) (SearchCapabilityCatalog, error) {
+	ctx = readretry.Operation(ctx)
 	var collection *odp.Collection
 	if collectionID != "" {
 		value, err := client.GetCollection(ctx, collectionID, odp.RepresentationFull)
@@ -43,24 +46,30 @@ func (client *ServiceClient) resolveSearchCapabilities(ctx context.Context, coll
 	if err != nil {
 		return SearchCapabilityCatalog{}, err
 	}
+	catalog, _ := client.searchCatalog(ctx, inspection.Document, collection)
+	return catalog, nil
+}
+
+func (client *ServiceClient) searchCatalog(ctx context.Context, document odp.ServiceDocument, collection *odp.Collection) (SearchCapabilityCatalog, map[string]bool) {
+	quarantinedSorts := map[string]bool{}
 	result := SearchCapabilityCatalog{Filters: map[string]odp.FilterDefinition{}, Sorts: map[string]ResolvedSortDefinition{}}
-	if !supports(inspection.Document, odp.OperationSearchOfferings) {
+	if !supports(document, odp.OperationSearchOfferings) {
 		if collection != nil && collection.SearchCapabilities != nil {
 			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindFilters, Message: "Collection search capabilities require the search-offerings operation.", Scope: CapabilityScopeCollection})
 		}
-		return result, nil
+		return result, quarantinedSorts
 	}
 	sorts := map[string]odp.SortDefinition{}
 	sortScopes := map[string]CapabilityScope{}
 	for _, source := range []struct {
 		capabilities *odp.SearchCapabilities
 		scope        CapabilityScope
-	}{{inspection.Document.SearchCapabilities, CapabilityScopeService}, {collectionCapabilities(collection), CapabilityScopeCollection}} {
+	}{{document.SearchCapabilities, CapabilityScopeService}, {collectionCapabilities(collection), CapabilityScopeCollection}} {
 		if source.capabilities == nil {
 			continue
 		}
 		client.addFilters(ctx, &result, source.scope, source.capabilities.Filters)
-		client.addSorts(ctx, &result, sorts, sortScopes, source.scope, source.capabilities.Sorts)
+		client.addSorts(ctx, &result, sorts, sortScopes, quarantinedSorts, source.scope, source.capabilities.Sorts)
 	}
 	// A Go map iterates in an unspecified order, and the issues below reach the caller.
 	for _, id := range sortedKeys(sorts) {
@@ -76,12 +85,13 @@ func (client *ServiceClient) resolveSearchCapabilities(ctx context.Context, coll
 			resolved.Filters = append(resolved.Filters, filter)
 		}
 		if missing {
+			quarantinedSorts[id] = true
 			result.Issues = append(result.Issues, CapabilityIssue{Kind: CapabilityKindSorts, Message: fmt.Sprintf("Sort %s references an unavailable filter.", id), Scope: sortScopes[id]})
 			continue
 		}
 		result.Sorts[id] = resolved
 	}
-	return result, nil
+	return result, quarantinedSorts
 }
 
 func collectionCapabilities(collection *odp.Collection) *odp.SearchCapabilities {
@@ -138,7 +148,7 @@ func (client *ServiceClient) addFilters(ctx context.Context, result *SearchCapab
 	}
 }
 
-func (client *ServiceClient) addSorts(ctx context.Context, result *SearchCapabilityCatalog, target map[string]odp.SortDefinition, scopes map[string]CapabilityScope, scope CapabilityScope, source *odp.SortCapabilitySource) {
+func (client *ServiceClient) addSorts(ctx context.Context, result *SearchCapabilityCatalog, target map[string]odp.SortDefinition, scopes map[string]CapabilityScope, quarantinedSorts map[string]bool, scope CapabilityScope, source *odp.SortCapabilitySource) {
 	if source == nil {
 		return
 	}
@@ -173,6 +183,7 @@ func (client *ServiceClient) addSorts(ctx context.Context, result *SearchCapabil
 	for id := range conflicts {
 		delete(target, id)
 		delete(scopes, id)
+		quarantinedSorts[id] = true
 	}
 	for _, value := range values {
 		if !conflicts[value.ID] {

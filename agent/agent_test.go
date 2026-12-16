@@ -53,7 +53,7 @@ func TestAgentSearchesServicesConcurrentlyInDirectoryOrder(t *testing.T) {
 		case "fast.example":
 			close(fastComplete)
 		case "bad.example":
-			return response(http.StatusServiceUnavailable, `{"code":"UNAVAILABLE","status":503,"title":"Unavailable","type":"about:blank"}`, nil, service.ProblemMediaType), nil
+			return response(http.StatusServiceUnavailable, `{"code":"UNAVAILABLE","status":503,"title":"Unavailable","type":"about:blank"}`, http.Header{"Retry-After": {"60"}}, service.ProblemMediaType), nil
 		}
 		name := strings.TrimSuffix(request.URL.Host, ".example")
 		return response(http.StatusOK, `{"items":[{"id":"`+name+`","name":"`+name+`"}],"odp_version":"1.0"}`, nil, service.MediaType), nil

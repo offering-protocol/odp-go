@@ -6,6 +6,7 @@ import (
 	"iter"
 
 	"github.com/offering-protocol/odp-go/directory"
+	"github.com/offering-protocol/odp-go/internal/readretry"
 )
 
 func New(options AgentOptions) (*Agent, error) {
@@ -52,6 +53,7 @@ func (agent *Agent) searchOfferingsAcrossServices(ctx context.Context, request F
 // Directory and traversal errors end iteration.
 func (agent *Agent) SearchOfferingResultsAcrossServices(ctx context.Context, request FederatedSearchRequest) iter.Seq2[ServiceOfferingResult, error] {
 	return func(yield func(ServiceOfferingResult, error) bool) {
+		ctx := readretry.Operation(ctx)
 		maxServices, err := bounded(request.MaxServices, 10, 1, 100, "maximum Services")
 		if err != nil {
 			yield(ServiceOfferingResult{}, err)

@@ -121,6 +121,12 @@ Capability methods combine Service-wide definitions with the selected Collection
 definition pages. Duplicate definitions and Sorts that reference unavailable Filters are omitted and
 reported through `SearchCapabilityCatalog.Issues`.
 
+Offering searches validate filters, sorts and refinements against each Service’s effective catalog
+before sending the search. A known contradiction returns an `*odp.ValidationError` for that Service.
+When a linked source cannot be read, unknown identifiers of that kind are left for the Service to
+validate. A scoped search without an advertised `get-collection` operation checks Service-wide
+definitions and preserves the requested Collection scope.
+
 ```go
 capabilities, err := client.GetOfferingSearchCapabilities(ctx, "accelerators")
 if err != nil {
@@ -235,3 +241,16 @@ continues to select Services only; it does not treat Collections as separate Ser
 - [Service integration](../service/README.md)
 - [Protocol models and validation](../README.md#protocol-core)
 - [Normative specification and schemas](https://www.offeringprotocol.org/)
+
+## Read retries
+
+Agent and Directory reads share a limit of three retries and 30 seconds of total waiting per
+operation, including capability reads, pages and concurrent Services. Only the failed request is
+repeated. HTTP 429 and 503 honor a valid `Retry-After` delay or HTTP date within the remaining
+budget and caller deadline. A missing header on 503 uses exponential backoff with jitter.
+A missing header on 429, a malformed delay or a delay beyond either limit returns the typed
+request error immediately. Expired continuations are never restarted. The Agent does not execute
+Actions.
+
+Pass `odp.WithoutReadRetries(ctx)` to disable automatic retries or use `context.WithTimeout` for a
+shorter deadline. Canceling the context interrupts a wait.
