@@ -198,7 +198,8 @@ Each `ServiceOfferingResult` identifies one Service, including Services with no 
 Check `result.Err` for a Service failure and the iterator error for a Directory or request failure.
 `result.Offerings` respects `MaxOfferingsPerService`. `result.Refinements` carries the initial page's
 typed buckets, counts and count relations for the full search. Keep groups separate by Service
-even when filter identifiers match.
+even when filter identifiers match. If a continuation fails, process the retained Offerings and
+initial groups alongside `result.Err`. Flattened discovery emits these Offerings before the issue.
 
 The defaults search at most 10 Services, retain at most 10 terse Offerings from each, and run four
 Service requests concurrently. The directory origin is fixed by the selected production or sandbox
