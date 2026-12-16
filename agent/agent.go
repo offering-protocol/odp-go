@@ -33,14 +33,13 @@ func (agent *Agent) searchOfferingsAcrossServices(ctx context.Context, request F
 				yield(DiscoveryEvent{}, err)
 				return
 			}
-			if result.Err != nil {
-				if !yield(DiscoveryEvent{Type: DiscoveryIssue, Service: result.Service, Err: result.Err}, nil) {
-					return
-				}
-				continue
-			}
 			for _, offering := range result.Offerings {
 				if !yield(DiscoveryEvent{Type: DiscoveryOffering, Service: result.Service, Offering: &offering}, nil) {
+					return
+				}
+			}
+			if result.Err != nil {
+				if !yield(DiscoveryEvent{Type: DiscoveryIssue, Service: result.Service, Err: result.Err}, nil) {
 					return
 				}
 			}
@@ -49,7 +48,8 @@ func (agent *Agent) searchOfferingsAcrossServices(ctx context.Context, request F
 }
 
 // SearchOfferingResultsAcrossServices yields one result per Service in directory order.
-// Service failures are carried by the result. Directory and traversal errors end iteration.
+// A continuation failure leaves validated Offerings and initial refinements alongside Err.
+// Directory and traversal errors end iteration.
 func (agent *Agent) SearchOfferingResultsAcrossServices(ctx context.Context, request FederatedSearchRequest) iter.Seq2[ServiceOfferingResult, error] {
 	return func(yield func(ServiceOfferingResult, error) bool) {
 		maxServices, err := bounded(request.MaxServices, 10, 1, 100, "maximum Services")
@@ -99,6 +99,10 @@ func (agent *Agent) SearchOfferingResultsAcrossServices(ctx context.Context, req
 		for _, result := range results {
 			select {
 			case value := <-result:
+				if err := ctx.Err(); err != nil {
+					yield(ServiceOfferingResult{}, err)
+					return
+				}
 				if !yield(value, nil) {
 					return
 				}
@@ -127,11 +131,14 @@ func (agent *Agent) searchService(ctx context.Context, service directory.Service
 		}
 	}
 	result := ServiceOfferingResult{Service: service}
+	first := true
 	for page, err := range pages {
 		if err != nil {
-			return ServiceOfferingResult{Service: service, Err: err}
+			result.Err = err
+			return result
 		}
-		if len(page.Refinements) > 0 {
+		if first {
+			first = false
 			result.Refinements = page.Refinements
 		}
 		remaining := maximum - len(result.Offerings)

@@ -3,8 +3,10 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/offering-protocol/odp-go/agent"
@@ -290,5 +292,149 @@ func TestAggregateResponseLimits(t *testing.T) {
 	}
 	if _, err := collect(discovery.SearchOfferingResultsAcrossServices(t.Context(), req)); !errors.Is(err, directory.ErrResponseLimitExceeded) {
 		t.Fatalf("directory: %v", err)
+	}
+}
+
+func TestFederatedPartialPages(t *testing.T) {
+	for _, mode := range []string{"browse", "collection", "search"} {
+		for _, scenario := range []string{"429", "invalid", "first", "cap", "cancel"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				for _, flat := range []bool{false, true} {
+					checkPartialPages(t, mode, scenario, flat)
+				}
+			})
+		}
+	}
+}
+
+func checkPartialPages(t *testing.T, mode, scenario string, flat bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entry := strings.TrimSuffix(strings.TrimPrefix(oneService, `{"items":[`), `]}`)
+	services := `{"items":[` + entry + "," + strings.Replace(entry, "catalog.example", "other.example", 1) + `]}`
+	var initial, next atomic.Int32
+	client, err := agent.New(agent.AgentOptions{
+		DirectoryHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return response(200, services, nil, "application/json"), nil
+		})},
+		ServiceClient: func(_ context.Context, found directory.Service) (*agent.ServiceClient, error) {
+			return agent.NewServiceClient(agent.ServiceClientOptions{ServiceURL: found.ServiceOrigin, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/.well-known/odp" {
+					return response(200, documentJSON("get-offering", "list-offerings", "search-offerings", "list-collections", "list-collection-offerings"), nil, service.MediaType), nil
+				}
+				if r.URL.Host == "other.example" {
+					return response(200, `{"odp_version":"1.0","items":[{"id":"other","name":"Other"}]}`, nil, service.MediaType), nil
+				}
+				if r.URL.Path == "/next" {
+					next.Add(1)
+					if scenario == "cancel" {
+						cancel()
+						return nil, ctx.Err()
+					}
+					if scenario == "invalid" {
+						return response(200, `{"odp_version":"1.0","items":[{"id":"bad","name":"Bad"},{}]}`, nil, service.MediaType), nil
+					}
+					return response(429, "", http.Header{"Retry-After": {"60"}}, service.ProblemMediaType), nil
+				}
+				initial.Add(1)
+				if scenario == "first" {
+					return response(429, "", http.Header{"Retry-After": {"60"}}, service.ProblemMediaType), nil
+				}
+				var items []string
+				for i := range 10 {
+					items = append(items, fmt.Sprintf(`{"id":"item%d","name":"Plant"}`, i))
+				}
+				groups := ""
+				if mode == "search" {
+					groups = `,"refinements":[{"filter_id":"kind","values":[{"value":"red","count":17}]}]`
+				}
+				return response(200, `{"odp_version":"1.0","items":[`+strings.Join(items, ",")+`],"next":"/next"`+groups+`}`, nil, service.MediaType), nil
+			})}})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := agent.FederatedSearchRequest{MaxOfferingsPerService: 11}
+	if mode == "search" {
+		request.Offerings = agent.OfferingSearchOptions{Query: "plant", Refinements: []string{"kind"}}
+	}
+	if mode == "collection" {
+		request.Offerings.CollectionID = "plants"
+	}
+	count, wantNext := 10, int32(1)
+	if scenario == "first" {
+		count, wantNext = 0, 0
+	}
+	if scenario == "cap" {
+		request.MaxOfferingsPerService = 10
+		wantNext = 0
+	}
+	var issue error
+	if flat {
+		events, err := collect(client.SearchOfferingsAcrossServices(ctx, request))
+		if scenario == "cancel" {
+			if !errors.Is(err, context.Canceled) || len(events) != 0 {
+				t.Fatalf("cancel: %v %v", events, err)
+			}
+		} else {
+			n := count + 1
+			if scenario != "cap" {
+				n++
+			}
+			if err != nil || len(events) != n || events[n-1].Offering == nil || events[n-1].Offering.ID != "other" {
+				t.Fatalf("events: %+v %v", events, err)
+			}
+			for i := range count {
+				if events[i].Offering == nil || events[i].Offering.ID != fmt.Sprintf("item%d", i) {
+					t.Fatalf("event %d: %+v", i, events[i])
+				}
+			}
+			if scenario != "cap" {
+				if events[count].Type != agent.DiscoveryIssue || events[count].Service.ServiceOrigin != "https://catalog.example" {
+					t.Fatal(events[count])
+				}
+				issue = events[count].Err
+			}
+		}
+	} else {
+		results, err := collect(client.SearchOfferingResultsAcrossServices(ctx, request))
+		if scenario == "cancel" {
+			if !errors.Is(err, context.Canceled) || len(results) != 0 {
+				t.Fatalf("cancel: %v %v", results, err)
+			}
+		} else {
+			if err != nil || len(results) != 2 || len(results[0].Offerings) != count || results[1].Err != nil || len(results[1].Offerings) != 1 || results[1].Offerings[0].ID != "other" {
+				t.Fatalf("results: %+v %v", results, err)
+			}
+			if mode == "search" && count > 0 {
+				groups := results[0].Refinements
+				if len(groups) != 1 || groups[0].Values[0].Count != 17 {
+					t.Fatal(groups)
+				}
+			} else if len(results[0].Refinements) != 0 {
+				t.Fatal(results[0])
+			}
+			issue = results[0].Err
+		}
+	}
+	if initial.Load() != 1 || next.Load() != wantNext {
+		t.Fatalf("initial %d next %d", initial.Load(), next.Load())
+	}
+	switch scenario {
+	case "429", "first":
+		var httpErr *agent.RequestError
+		if !errors.As(issue, &httpErr) || httpErr.Status != 429 {
+			t.Fatalf("issue %v", issue)
+		}
+	case "invalid":
+		if issue == nil {
+			t.Fatal("missing issue")
+		}
+	default:
+		if issue != nil {
+			t.Fatal(issue)
+		}
 	}
 }
