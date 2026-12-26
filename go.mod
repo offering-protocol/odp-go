@@ -9,7 +9,7 @@ require (
 )
 
 require (
-	github.com/pb33f/libopenapi v0.45.2
+	github.com/pb33f/libopenapi v0.46.0
 	golang.org/x/net v0.65.0
 )
 
